@@ -49,9 +49,50 @@ describe('diskScanner, safeCleaner & historyStore', () => {
       { getFreeDiskBytes: async () => 100_000 }
     );
     expect(dry.dryRun).toBe(true);
-    expect(dry.totalFreedBytes).toBe(6144 + 8192);
+    // Important #9: recycled installers are tracked in recycledBytes, NOT mixed into immediate totalFreedBytes
+    expect(dry.totalFreedBytes).toBe(6144);
+    expect(dry.recycledBytes).toBe(8192);
     expect(fs.existsSync(path.join(env.localAppData, 'npm-cache', 'a.tgz'))).toBe(true);
     expect(fs.existsSync(path.join(env.userProfile, 'Downloads', 'old-setup.exe'))).toBe(true);
+  });
+
+  it('validates downloadFiles upfront BEFORE deleting any other target (Important #5)', async () => {
+    await expect(
+      executeCleanup(
+        {
+          targetIds: ['npm-cache', 'downloads-installers'],
+          downloadFiles: ['..\\SKRIPSI\\nested.exe'],
+          dryRun: false,
+        },
+        env,
+        { getFreeDiskBytes: async () => 100_000 }
+      )
+    ).rejects.toThrow(/INVALID_DOWNLOAD_FILENAME/);
+
+    // npm-cache MUST remain completely untouched!
+    expect(fs.existsSync(path.join(env.localAppData, 'npm-cache', 'a.tgz'))).toBe(true);
+  });
+
+  it('gracefully skips a junctioned/blocked cache root and continues cleaning remaining targets (Important #6)', async () => {
+    const pipDir = path.join(env.localAppData, 'pip', 'cache');
+    fs.mkdirSync(pipDir, { recursive: true });
+    fs.writeFileSync(path.join(pipDir, 'pkg.whl'), Buffer.alloc(1024));
+
+    const npmRoot = path.join(env.localAppData, 'npm-cache');
+    const result = await executeCleanup(
+      { targetIds: ['npm-cache', 'pip-cache'], dryRun: false },
+      env,
+      {
+        getFreeDiskBytes: async () => 100_000,
+        checkReparsePoint: (p) => p.toLowerCase() === npmRoot.toLowerCase(),
+      }
+    );
+
+    const npmOutcome = result.outcomes.find((o) => o.targetId === 'npm-cache');
+    const pipOutcome = result.outcomes.find((o) => o.targetId === 'pip-cache');
+    expect(npmOutcome?.skippedFiles).toBeGreaterThanOrEqual(1);
+    expect(pipOutcome?.deletedFiles).toBe(1);
+    expect(pipOutcome?.freedBytes).toBe(1024);
   });
 
   it('gracefully skips locked files and sends Downloads installers to Recycle Bin (Review Focus #3)', async () => {

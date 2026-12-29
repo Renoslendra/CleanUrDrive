@@ -6,7 +6,7 @@ cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 (
     echo [ERROR] Node.js tidak ditemukan di laptop ini.
-    echo Silakan pasang Node.js LTS (v20+) dari https://nodejs.org lalu jalankan ulang CleanUrDrive.bat.
+    echo Silakan pasang Node.js LTS v20 ke atas dari https://nodejs.org lalu jalankan ulang CleanUrDrive.bat.
     pause
     exit /b 1
 )

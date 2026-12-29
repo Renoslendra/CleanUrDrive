@@ -67,16 +67,20 @@ export function isHardBlockedPath(targetPath: string, env: WindowsEnvPaths): boo
     return true;
   }
 
-  const normalized = normalizeWinPath(targetPath);
+  const resolved = path.win32.resolve(targetPath);
+  if (resolved.startsWith('\\\\')) {
+    return true;
+  }
+
+  const normalized = normalizeWinPath(resolved);
 
   for (const blocked of getTier3BlockedRoots(env)) {
-    if (isSubpathOrEqual(normalized, blocked)) {
+    if (isSubpathOrEqual(normalized, blocked) || isSubpathOrEqual(blocked, normalized)) {
       return true;
     }
   }
 
   // Block Downloads root directory itself and any subfolder under Downloads
-  // (only validated root .exe/.msi files are ever handled via validateDownloadsInstallerName)
   const downloadsRoot = normalizeWinPath(path.join(env.userProfile, 'Downloads'));
   if (normalized === downloadsRoot) {
     return true;
@@ -93,20 +97,20 @@ export function isHardBlockedPath(targetPath: string, env: WindowsEnvPaths): boo
     }
   }
 
-  // Block sensitive browser user-data segments anywhere inside browser User Data
-  if (
-    normalized.includes('\\edge\\user data\\') ||
-    normalized.includes('\\chrome\\user data\\') ||
-    normalized.includes('\\brave-browser\\user data\\')
-  ) {
-    const segments = normalized.split('\\');
-    for (const seg of segments) {
-      if (SENSITIVE_BROWSER_SEGMENTS.has(seg)) {
+  // Block sensitive browser user-data segments after "\user data\"
+  for (const marker of ['\\edge\\user data\\', '\\chrome\\user data\\', '\\brave-browser\\user data\\']) {
+    const idx = normalized.indexOf(marker);
+    if (idx !== -1) {
+      const tail = normalized.slice(idx + marker.length);
+      const segments = tail.split('\\');
+      for (const seg of segments) {
+        if (SENSITIVE_BROWSER_SEGMENTS.has(seg)) {
+          return true;
+        }
+      }
+      if (tail.includes('service worker\\database')) {
         return true;
       }
-    }
-    if (normalized.includes('\\service worker\\database')) {
-      return true;
     }
   }
 
@@ -118,14 +122,28 @@ export function isHardBlockedPath(targetPath: string, env: WindowsEnvPaths): boo
   return false;
 }
 
-export function isReparsePointOrSymlink(targetPath: string): boolean {
+export interface ReparseCheckFs {
+  lstatSync?: (p: string) => fs.Stats;
+  realpathSync?: (p: string) => string;
+}
+
+/**
+ * Fails closed: returns true if target is a symlink/junction OR if resolution fails
+ * for any reason other than ENOENT/ENOTDIR (e.g. EACCES, EPERM, ELOOP).
+ */
+export function isReparsePointOrSymlink(targetPath: string, fsOps: ReparseCheckFs = {}): boolean {
+  const lstat = fsOps.lstatSync ?? fs.lstatSync;
+  const realpath = fsOps.realpathSync ?? fs.realpathSync;
   try {
-    const stat = fs.lstatSync(targetPath);
+    const stat = lstat(targetPath);
     if (stat.isSymbolicLink()) return true;
-    const real = fs.realpathSync(targetPath);
+    const real = realpath(targetPath);
     return normalizeWinPath(real) !== normalizeWinPath(targetPath);
-  } catch {
-    return false;
+  } catch (err: any) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+      return false;
+    }
+    return true;
   }
 }
 
@@ -145,6 +163,10 @@ export function assertSafeTargetPath(
 
   const resolvedCandidate = path.win32.resolve(candidatePath);
   const resolvedRoot = path.win32.resolve(allowedRoot);
+
+  if (resolvedCandidate.startsWith('\\\\') || resolvedRoot.startsWith('\\\\')) {
+    throw new SecurityViolationError('SECURITY_BLOCKED', 'UNC/device paths are forbidden');
+  }
 
   if (!isSubpathOrEqual(resolvedCandidate, resolvedRoot)) {
     throw new SecurityViolationError(
@@ -185,6 +207,7 @@ export function validateDownloadsInstallerName(
   env: WindowsEnvPaths
 ): string {
   if (
+    typeof fileName !== 'string' ||
     !fileName ||
     fileName.includes('/') ||
     fileName.includes('\\') ||
@@ -220,11 +243,15 @@ export function validateDownloadsInstallerName(
 }
 
 const VERSION_DIR_PATTERN = /^\d+\.\d+\.\d+\.\d+$/;
-const FULL_APPVER_REGEX = /<full_appver\s+value="(\d+\.\d+\.\d+\.\d+)"\s*\/?>/i;
+const FULL_APPVER_GLOBAL_REGEX = /<full_appver\s+value="(\d+\.\d+\.\d+\.\d+)"\s*\/?>/gi;
 
 export function resolveCapCutOldVersions(appsDir: string): string[] {
+  if (!fs.existsSync(appsDir) || isReparsePointOrSymlink(appsDir)) {
+    return [];
+  }
+
   const xmlPath = path.join(appsDir, 'ProductInfo.xml');
-  if (!fs.existsSync(xmlPath)) {
+  if (!fs.existsSync(xmlPath) || isReparsePointOrSymlink(xmlPath)) {
     return [];
   }
 
@@ -235,14 +262,25 @@ export function resolveCapCutOldVersions(appsDir: string): string[] {
     return [];
   }
 
-  const match = FULL_APPVER_REGEX.exec(content);
-  if (!match) {
+  // Strip valid XML comments; fail closed on malformed/unclosed comments
+  const stripped = content.replace(/<!--[\s\S]*?-->/g, '');
+  if (stripped.includes('<!--') || stripped.includes('-->')) {
     return [];
   }
 
-  const activeVersion = match[1];
+  const matches = Array.from(stripped.matchAll(FULL_APPVER_GLOBAL_REGEX));
+  if (matches.length !== 1) {
+    return [];
+  }
+
+  const activeVersion = matches[0][1];
   const activeDir = path.join(appsDir, activeVersion);
-  if (!fs.existsSync(activeDir) || isReparsePointOrSymlink(activeDir)) {
+  try {
+    const st = fs.lstatSync(activeDir);
+    if (!st.isDirectory() || st.isSymbolicLink() || isReparsePointOrSymlink(activeDir)) {
+      return [];
+    }
+  } catch {
     return [];
   }
 
@@ -258,6 +296,8 @@ export function resolveCapCutOldVersions(appsDir: string): string[] {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     if (!VERSION_DIR_PATTERN.test(entry.name)) continue;
     if (entry.name === activeVersion) continue;
+    const candidate = path.join(appsDir, entry.name);
+    if (isReparsePointOrSymlink(candidate)) continue;
     oldVersions.push(entry.name);
   }
 

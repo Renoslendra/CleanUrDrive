@@ -8,10 +8,22 @@ import type {
   ScanSummary,
   ScanTargetResult,
 } from '../shared/types.js';
-import { isReparsePointOrSymlink, type WindowsEnvPaths } from './pathGuard.js';
+import { isReparsePointOrSymlink, normalizeWinPath, type WindowsEnvPaths } from './pathGuard.js';
 import { buildTargetCatalog } from './targetRegistry.js';
 
 const execFileAsync = promisify(execFile);
+
+async function isAsyncReparsePoint(targetPath: string): Promise<boolean> {
+  try {
+    const st = await fs.promises.lstat(targetPath);
+    if (st.isSymbolicLink()) return true;
+    const real = await fs.promises.realpath(targetPath);
+    return normalizeWinPath(real) !== normalizeWinPath(targetPath);
+  } catch (err: any) {
+    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return false;
+    return true;
+  }
+}
 
 export async function measureDirectorySafe(
   rootPath: string
@@ -37,7 +49,7 @@ export async function measureDirectorySafe(
       if (entry.isSymbolicLink()) continue;
       const fullPath = path.join(current, entry.name);
       if (entry.isDirectory()) {
-        if (!isReparsePointOrSymlink(fullPath)) {
+        if (!(await isAsyncReparsePoint(fullPath))) {
           stack.push(fullPath);
         }
       } else if (entry.isFile()) {

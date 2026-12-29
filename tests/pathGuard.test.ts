@@ -83,7 +83,7 @@ describe('pathGuard & targetRegistry', () => {
     expect(() => validateDownloadsInstallerName('..\\setup.exe', dl, env)).toThrow();
   });
 
-  it('resolves CapCut old versions safely and fails closed on missing/corrupt XML (Review Focus #2)', () => {
+  it('resolves CapCut old versions safely and fails closed on missing/corrupt/commented/conflicting XML (Review Focus #2, Important #4)', () => {
     const appsDir = path.join(env.localAppData, 'CapCut', 'Apps');
     expect(resolveCapCutOldVersions(appsDir)).toEqual([]);
 
@@ -93,8 +93,39 @@ describe('pathGuard & targetRegistry', () => {
     fs.writeFileSync(path.join(appsDir, 'ProductInfo.xml'), '<corrupt');
     expect(resolveCapCutOldVersions(appsDir)).toEqual([]);
 
-    fs.writeFileSync(path.join(appsDir, 'ProductInfo.xml'), '<packet><full_appver value="9.8.0.4213" /></packet>');
+    // Commented older version must be ignored, leaving only real active 9.8.0.4213
+    fs.writeFileSync(
+      path.join(appsDir, 'ProductInfo.xml'),
+      '<packet><!-- <full_appver value="9.5.0.4049" /> --><full_appver value="9.8.0.4213" /></packet>'
+    );
     expect(resolveCapCutOldVersions(appsDir)).toEqual(['9.5.0.4049']);
+
+    // Multiple conflicting full_appver tags must fail closed
+    fs.writeFileSync(
+      path.join(appsDir, 'ProductInfo.xml'),
+      '<packet><full_appver value="9.5.0.4049" /><full_appver value="9.8.0.4213" /></packet>'
+    );
+    expect(resolveCapCutOldVersions(appsDir)).toEqual([]);
+
+    // Active version pointing to a file instead of a directory must fail closed
+    fs.writeFileSync(path.join(appsDir, '9.7.0.1000'), 'not a dir');
+    fs.writeFileSync(path.join(appsDir, 'ProductInfo.xml'), '<packet><full_appver value="9.7.0.1000" /></packet>');
+    expect(resolveCapCutOldVersions(appsDir)).toEqual([]);
+  });
+
+  it('isReparsePointOrSymlink fails closed on non-ENOENT resolution errors (Important #3)', async () => {
+    const { isReparsePointOrSymlink } = await import('../server/pathGuard.js');
+    const existing = path.join(env.localAppData, 'CapCut', 'Apps');
+    // Force EACCES from realpath -> must fail closed (true)
+    expect(
+      isReparsePointOrSymlink(existing, {
+        realpathSync: () => {
+          throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        },
+      })
+    ).toBe(true);
+    // Missing path -> ENOENT -> false
+    expect(isReparsePointOrSymlink(path.join(existing, 'does-not-exist-xyz'))).toBe(false);
   });
 
   it('builds complete Tier 1 and Tier 2 catalog with no Tier 3 paths and returns protected zones', () => {

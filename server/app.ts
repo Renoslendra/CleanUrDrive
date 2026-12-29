@@ -28,7 +28,7 @@ import {
   listStartupApps,
   toggleHkcuStartup,
 } from './startupServices.js';
-import { runAdminBatchWithUac } from './adminHelper.js';
+import { runAdminBatchWithUac, validateAdminAction } from './adminHelper.js';
 
 export interface ServerAppDeps {
   token?: string;
@@ -219,11 +219,26 @@ export function createServerApp(deps: ServerAppDeps = {}) {
         activeSseResponses.add(res);
 
         let closed = false;
-        const pushSnapshot = async () => {
+        let timer: ReturnType<typeof setInterval> | null = null;
+        const cleanup = () => {
           if (closed) return;
+          closed = true;
+          if (timer) clearInterval(timer);
+          activeSseResponses.delete(res);
+          if (!res.writableEnded) {
+            res.end();
+          }
+        };
+
+        // Important #7: Attach close listeners BEFORE initial async pushSnapshot
+        req.on('close', cleanup);
+        res.on('close', cleanup);
+
+        const pushSnapshot = async () => {
+          if (closed || res.destroyed || res.writableEnded) return;
           try {
             const snap = await getMetrics(false);
-            if (!closed) {
+            if (!closed && !res.destroyed && !res.writableEnded) {
               res.write(`data: ${JSON.stringify(snap)}\n\n`);
             }
           } catch {
@@ -232,16 +247,11 @@ export function createServerApp(deps: ServerAppDeps = {}) {
         };
 
         await pushSnapshot();
-        const timer = setInterval(() => {
-          void pushSnapshot();
-        }, sseIntervalMs);
-
-        req.on('close', () => {
-          closed = true;
-          clearInterval(timer);
-          activeSseResponses.delete(res);
-          res.end();
-        });
+        if (!closed && !res.destroyed && !res.writableEnded) {
+          timer = setInterval(() => {
+            void pushSnapshot();
+          }, sseIntervalMs);
+        }
         return;
       }
 
@@ -309,12 +319,14 @@ export function createServerApp(deps: ServerAppDeps = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/admin/apply') {
-        const body = await readJsonBody<{ actions?: AdminAction[] }>(req);
-        if (!Array.isArray(body.actions) || body.actions.length === 0) {
+        const body = await readJsonBody<{ actions?: unknown[] }>(req);
+        if (!body || !Array.isArray(body.actions) || body.actions.length === 0) {
           sendJson(res, 400, { error: 'EMPTY_ADMIN_ACTIONS' });
           return;
         }
-        const response = await applyAdminBatch(body.actions, store);
+        // Critical #1: Validate every action strictly at API boundary before elevation
+        const validated = body.actions.map((item) => validateAdminAction(item));
+        const response = await applyAdminBatch(validated, store);
         sendJson(res, 200, response);
         return;
       }

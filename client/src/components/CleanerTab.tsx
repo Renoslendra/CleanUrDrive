@@ -333,6 +333,7 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
               <div className="text-[var(--ink-secondary)]">{t.resultRecycled}</div>
               <div className="text-lg font-bold font-mono tabular-nums">
                 {cleanResult.recycledCount}
+                {cleanResult.recycledBytes > 0 ? ` (${formatBytes(cleanResult.recycledBytes)})` : ''}
               </div>
             </div>
           </div>

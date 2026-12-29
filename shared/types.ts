@@ -121,6 +121,7 @@ export interface CleanResult {
   freeBeforeBytes: number;
   freeAfterBytes: number;
   recycledCount: number;
+  recycledBytes: number;
   outcomes: CleanTargetOutcome[];
 }
 

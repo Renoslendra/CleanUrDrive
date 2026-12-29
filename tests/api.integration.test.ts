@@ -85,6 +85,19 @@ describe('HTTP & SSE API integration', () => {
       body: JSON.stringify({ targetIds: ['npm-cache'], dryRun: true }),
     });
     expect(r2.status).toBe(403);
+
+    // Critical #1 at API boundary: reject malformed/injected admin action payload
+    const r3 = await fetch(`${baseUrl}/api/admin/apply`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-CleanUrDrive-Token': app.token,
+      },
+      body: JSON.stringify({
+        actions: [{ type: 'hklm-startup', name: 'SafeApp', scope: 'HKLM', enabled: 'true}; calc; #' }],
+      }),
+    });
+    expect(r3.status).toBe(400);
   });
 
   it('completes bootstrap -> scan -> dry-run clean -> history -> SSE stream with valid token', async () => {
