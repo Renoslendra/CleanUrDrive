@@ -1,6 +1,6 @@
 {
   "name": "clean-ur-drive",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "Windows 10/11 local desktop GUI for safe disk cleanup, RAM/startup optimization, and live Task Manager monitoring.",

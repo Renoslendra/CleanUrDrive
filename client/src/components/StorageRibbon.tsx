@@ -27,7 +27,10 @@ export const StorageRibbon: React.FC<StorageRibbonProps> = ({
     .filter((x) => x.tier === 1 && x.category === 'browser')
     .reduce((s, x) => s + x.bytes, 0);
   const gpuAppBytes = (scanSummary?.targets ?? [])
-    .filter((x) => x.tier === 1 && (x.category === 'gpu' || x.category === 'app' || x.category === 'system'))
+    .filter(
+      (x) =>
+        x.tier === 1 && (x.category === 'gpu' || x.category === 'app' || x.category === 'system')
+    )
     .reduce((s, x) => s + x.bytes, 0);
   const devBytes = (scanSummary?.targets ?? [])
     .filter((x) => x.tier === 1 && x.category === 'developer')
@@ -35,15 +38,14 @@ export const StorageRibbon: React.FC<StorageRibbonProps> = ({
   const tier2Bytes = scanSummary?.totalTier2Bytes ?? 0;
 
   const totalReclaimable = browserBytes + gpuAppBytes + devBytes + tier2Bytes;
-  const totalBytes = drive?.totalBytes || Math.max(totalReclaimable * 2, 1);
-  const usedBytes = drive?.usedBytes || totalReclaimable;
-  const freeBytes = drive?.freeBytes || Math.max(0, totalBytes - usedBytes);
-  const systemProtectedBytes = Math.max(0, usedBytes - totalReclaimable);
+  const hasDrive = drive !== null && drive.totalBytes > 0;
+  const totalBytes = hasDrive ? drive.totalBytes : Math.max(totalReclaimable, 1);
+  const usedBytes = hasDrive ? drive.usedBytes : totalReclaimable;
+  const freeBytes = hasDrive ? drive.freeBytes : 0;
+  const systemProtectedBytes = hasDrive ? Math.max(0, usedBytes - totalReclaimable) : 0;
 
-  const pct = (bytes: number) => Math.max(bytes > 0 ? 1.4 : 0, (bytes / totalBytes) * 100);
-
-  const segments: Array<{
-    key: RibbonSegmentKey | 'system' | 'free';
+  const rawSegments: Array<{
+    key: RibbonSegmentKey | 'system';
     label: string;
     bytes: number;
     color: string;
@@ -53,40 +55,52 @@ export const StorageRibbon: React.FC<StorageRibbonProps> = ({
       key: 'system',
       label: t.ribbonSystem,
       bytes: systemProtectedBytes,
-      color: '#475569',
+      color: 'var(--series-system)',
       interactive: false,
     },
     {
       key: 'browser',
       label: t.ribbonBrowser,
       bytes: browserBytes,
-      color: '#38bdf8',
+      color: 'var(--series-browser)',
       interactive: Boolean(onSelectSegment),
     },
     {
       key: 'gpu-app',
       label: t.ribbonGpuApp,
       bytes: gpuAppBytes,
-      color: '#34d399',
+      color: 'var(--series-gpu-app)',
       interactive: Boolean(onSelectSegment),
     },
     {
       key: 'dev',
       label: t.ribbonDev,
       bytes: devBytes,
-      color: '#a78bfa',
+      color: 'var(--series-dev)',
       interactive: Boolean(onSelectSegment),
     },
     {
       key: 'tier2',
       label: t.ribbonTier2,
       bytes: tier2Bytes,
-      color: '#fbbf24',
+      color: 'var(--series-review)',
       interactive: Boolean(onSelectSegment),
     },
   ];
 
-  const activeHoverSeg = segments.find((s) => s.key === hovered);
+  // Normalize non-zero segment widths so total rendered width NEVER exceeds 100% even on 99% full drives
+  const maxUsedWidthPct = hasDrive ? Math.min(100, (usedBytes / totalBytes) * 100) : 100;
+  const nonZero = rawSegments.filter((s) => s.bytes > 0);
+  const rawPcts = nonZero.map((s) => Math.max(1.2, (s.bytes / totalBytes) * 100));
+  const rawSum = rawPcts.reduce((a, b) => a + b, 0);
+  const scale = rawSum > maxUsedWidthPct && rawSum > 0 ? maxUsedWidthPct / rawSum : 1;
+
+  const widthMap = new Map<string, number>();
+  nonZero.forEach((s, idx) => {
+    widthMap.set(s.key, Number((rawPcts[idx] * scale).toFixed(3)));
+  });
+
+  const activeHoverSeg = rawSegments.find((s) => s.key === hovered);
 
   return (
     <div className="cud-panel rounded-xl p-4 sm:p-5 space-y-3.5">
@@ -100,7 +114,7 @@ export const StorageRibbon: React.FC<StorageRibbonProps> = ({
               <button
                 type="button"
                 onClick={() => onSelectSegment('all')}
-                className="text-[11px] font-medium px-2 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+                className="min-h-6 text-[11px] font-medium px-2.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
               >
                 {t.ribbonResetFilter}
               </button>
@@ -109,11 +123,13 @@ export const StorageRibbon: React.FC<StorageRibbonProps> = ({
           <p className="text-xs text-[var(--ink-muted)] mt-0.5">
             {activeHoverSeg
               ? `${activeHoverSeg.label}: ${formatBytes(activeHoverSeg.bytes)} (${((activeHoverSeg.bytes / totalBytes) * 100).toFixed(1)}%)`
-              : t.ribbonSubtitle}
+              : !hasDrive && totalReclaimable === 0
+                ? t.ribbonNoDrive
+                : t.ribbonSubtitle}
           </p>
         </div>
 
-        {drive && (
+        {hasDrive && (
           <div className="font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
             <strong className="text-[var(--ink-primary)]">{formatBytes(freeBytes)}</strong>{' '}
             {t.freeSpace} <span className="text-[var(--ink-muted)]">/ {formatBytes(totalBytes)}</span>
@@ -121,34 +137,52 @@ export const StorageRibbon: React.FC<StorageRibbonProps> = ({
         )}
       </div>
 
-      {/* Interactive Proportional Ribbon */}
+      {/* Interactive Proportional Ribbon (visual map; primary 24px+ touch targets live in the legend below too) */}
       <div
-        className="h-3.5 w-full rounded-lg overflow-hidden flex gap-[2px] p-[2px]"
+        className="h-4 w-full rounded-lg overflow-hidden flex gap-[2px] p-[2px]"
         style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-hairline)' }}
       >
-        {segments.map((seg) => {
-          if (seg.bytes <= 0) return null;
-          const width = pct(seg.bytes);
+        {nonZero.map((seg) => {
+          const width = widthMap.get(seg.key) ?? 0;
           const isSelected = activeFilter !== 'all' && activeFilter === seg.key;
-          const isDimmed = activeFilter !== 'all' && seg.key !== activeFilter && seg.key !== 'system';
+          const isDimmed =
+            activeFilter !== 'all' && seg.key !== activeFilter && seg.key !== 'system';
+
+          if (!seg.interactive) {
+            return (
+              <span
+                key={seg.key}
+                onMouseEnter={() => setHovered(seg.key)}
+                onMouseLeave={() => setHovered(null)}
+                title={`${seg.label}: ${formatBytes(seg.bytes)}`}
+                className="h-full rounded-[4px] transition-all duration-300 block"
+                style={{
+                  width: `${width}%`,
+                  backgroundColor: seg.color,
+                }}
+              />
+            );
+          }
+
           return (
             <button
               key={seg.key}
               type="button"
-              disabled={!seg.interactive}
+              aria-label={`${seg.label}: ${formatBytes(seg.bytes)}`}
+              aria-pressed={isSelected}
               onMouseEnter={() => setHovered(seg.key)}
               onMouseLeave={() => setHovered(null)}
+              onFocus={() => setHovered(seg.key)}
+              onBlur={() => setHovered(null)}
               onClick={() => {
-                if (seg.interactive && onSelectSegment) {
+                if (onSelectSegment) {
                   onSelectSegment(
                     activeFilter === seg.key ? 'all' : (seg.key as RibbonSegmentKey)
                   );
                 }
               }}
               title={`${seg.label}: ${formatBytes(seg.bytes)}`}
-              className={`h-full rounded-[4px] transition-all duration-300 ${
-                seg.interactive ? 'cursor-pointer' : 'cursor-default'
-              }`}
+              className="h-full rounded-[4px] transition-all duration-300 cursor-pointer"
               style={{
                 width: `${width}%`,
                 backgroundColor: seg.color,
@@ -160,26 +194,51 @@ export const StorageRibbon: React.FC<StorageRibbonProps> = ({
         })}
       </div>
 
-      {/* Compact Legend */}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[11.5px]">
-        {segments.map((seg) => {
+      {/* Compact Accessible Legend (WCAG 2.5.8 >= 24px interactive targets) */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px]">
+        {rawSegments.map((seg) => {
           if (seg.bytes <= 0 && seg.key !== 'system') return null;
           const selected = activeFilter === seg.key;
+          if (!seg.interactive) {
+            return (
+              <span
+                key={seg.key}
+                onMouseEnter={() => setHovered(seg.key)}
+                onMouseLeave={() => setHovered(null)}
+                className="inline-flex items-center gap-1.5 min-h-6 py-0.5 text-[var(--ink-secondary)]"
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: seg.color }}
+                />
+                <span>{seg.label}</span>
+                <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+                  {formatBytes(seg.bytes)}
+                </span>
+              </span>
+            );
+          }
           return (
             <button
               key={seg.key}
               type="button"
-              disabled={!seg.interactive}
+              aria-pressed={selected}
+              onMouseEnter={() => setHovered(seg.key)}
+              onMouseLeave={() => setHovered(null)}
+              onFocus={() => setHovered(seg.key)}
+              onBlur={() => setHovered(null)}
               onClick={() => {
-                if (seg.interactive && onSelectSegment) {
+                if (onSelectSegment) {
                   onSelectSegment(
                     activeFilter === seg.key ? 'all' : (seg.key as RibbonSegmentKey)
                   );
                 }
               }}
-              className={`inline-flex items-center gap-1.5 transition-colors ${
-                seg.interactive ? 'cursor-pointer hover:text-[var(--ink-primary)]' : 'cursor-default'
-              } ${selected ? 'text-[var(--ink-primary)] font-semibold' : 'text-[var(--ink-secondary)]'}`}
+              className={`inline-flex items-center gap-1.5 min-h-6 py-0.5 px-1.5 -mx-1.5 rounded transition-colors cursor-pointer hover:text-[var(--ink-primary)] ${
+                selected
+                  ? 'text-[var(--ink-primary)] font-semibold bg-[var(--bg-elevated)]'
+                  : 'text-[var(--ink-secondary)]'
+              }`}
             >
               <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: seg.color }} />
               <span>{seg.label}</span>
@@ -189,8 +248,8 @@ export const StorageRibbon: React.FC<StorageRibbonProps> = ({
             </button>
           );
         })}
-        {drive && (
-          <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
+        {hasDrive && (
+          <span className="inline-flex items-center gap-1.5 min-h-6 py-0.5 text-[var(--ink-secondary)]">
             <span
               className="w-2 h-2 rounded-full border shrink-0"
               style={{ borderColor: 'var(--border-strong)' }}

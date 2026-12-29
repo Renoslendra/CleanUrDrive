@@ -1,47 +1,44 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="cud-logo-title cud-logo-desc">
   <title id="cud-logo-title">Clean Ur Drive Logo</title>
-  <desc id="cud-logo-desc">A teal rounded emblem combining a protective shield, a solid-state drive silhouette, and a clean checkmark sparkle.</desc>
+  <desc id="cud-logo-desc">An Obsidian dark rounded emblem combining a protective emerald-trimmed shield, a solid-state drive indicator bar, and a precision checkmark.</desc>
   <defs>
-    <linearGradient id="cud-bg" x1="12%" y1="8%" x2="88%" y2="92%">
-      <stop offset="0%" stop-color="#0F766E" />
-      <stop offset="55%" stop-color="#0D9488" />
-      <stop offset="100%" stop-color="#14B8A6" />
+    <linearGradient id="cud-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#191D27" />
+      <stop offset="55%" stop-color="#12151C" />
+      <stop offset="100%" stop-color="#090A0D" />
     </linearGradient>
-    <linearGradient id="cud-shield" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98" />
-      <stop offset="100%" stop-color="#CCFBF1" stop-opacity="0.92" />
+    <linearGradient id="cud-shield-fill" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1F2533" />
+      <stop offset="100%" stop-color="#12151C" />
     </linearGradient>
   </defs>
 
-  <!-- Rounded app tile -->
-  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#cud-bg)" />
-  <rect x="11" y="11" width="106" height="106" rx="25" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2" />
+  <!-- Obsidian precision tile with top specular hairline -->
+  <rect x="8" y="8" width="112" height="112" rx="28" fill="url(#cud-bg)" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="2" />
+  <path d="M36 10 H92" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.5" stroke-linecap="round" />
 
-  <!-- Shield silhouette -->
+  <!-- Protective shield silhouette -->
   <path
     d="M64 25 L94 37 V62 C94 82 81 97 64 104 C47 97 34 82 34 62 V37 Z"
-    fill="url(#cud-shield)"
-  />
-
-  <!-- Inner SSD / Drive bar accent -->
-  <rect x="46" y="70" width="36" height="10" rx="5" fill="#0F766E" fill-opacity="0.16" />
-  <circle cx="53" cy="75" r="2.6" fill="#0D9488" />
-  <rect x="59" y="73.2" width="17" height="3.6" rx="1.8" fill="#0D9488" fill-opacity="0.65" />
-
-  <!-- Safe checkmark inside shield -->
-  <path
-    d="M49 54.5 L59 64.5 L79 44.5"
-    fill="none"
-    stroke="#0F766E"
-    stroke-width="6.5"
-    stroke-linecap="round"
+    fill="url(#cud-shield-fill)"
+    stroke="#34D399"
+    stroke-width="3.2"
     stroke-linejoin="round"
   />
 
-  <!-- Subtle clean sparkle at top-right -->
+  <!-- Inner SSD proportional bar accent -->
+  <rect x="46" y="71" width="36" height="9" rx="4.5" fill="#090A0D" stroke="#FFFFFF" stroke-opacity="0.12" stroke-width="1" />
+  <rect x="48" y="73" width="13" height="5" rx="2.5" fill="#34D399" />
+  <rect x="63" y="73" width="8" height="5" rx="2.5" fill="#60A5FA" />
+  <rect x="73" y="73" width="7" height="5" rx="2.5" fill="#A78BFA" />
+
+  <!-- Safe precision checkmark inside shield -->
   <path
-    d="M98 22 L100.2 27.8 L106 30 L100.2 32.2 L98 38 L95.8 32.2 L90 30 L95.8 27.8 Z"
-    fill="#FFFFFF"
-    fill-opacity="0.95"
+    d="M49 53.5 L59 63.5 L79 43.5"
+    fill="none"
+    stroke="#34D399"
+    stroke-width="6.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
   />
 </svg>

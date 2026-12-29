@@ -87,5 +87,20 @@ describe('security guard', () => {
         token: undefined,
       })
     ).toEqual({ ok: true });
+
+    // M9: explicit empty Origin header must be rejected
+    expect(
+      guard({
+        method: 'POST',
+        path: '/api/clean',
+        host: '127.0.0.1:3847',
+        origin: '',
+        token,
+      })
+    ).toEqual({
+      ok: false,
+      status: 403,
+      reason: 'INVALID_ORIGIN',
+    });
   });
 });

@@ -8,7 +8,7 @@ export function getWindowsEnvPaths(rawEnv: NodeJS.ProcessEnv = process.env): Win
   const userProfile = rawEnv.USERPROFILE || os.homedir();
   const localAppData = rawEnv.LOCALAPPDATA || path.join(userProfile, 'AppData', 'Local');
   const appData = rawEnv.APPDATA || path.join(userProfile, 'AppData', 'Roaming');
-  const tempDir = rawEnv.TEMP || path.join(localAppData, 'Temp');
+  const tempDir = rawEnv.TEMP || rawEnv.TMP || path.join(localAppData, 'Temp');
   const systemRoot = rawEnv.SystemRoot || rawEnv.WINDIR || 'C:\\Windows';
   const programData = rawEnv.ProgramData || 'C:\\ProgramData';
   const programFiles = rawEnv.ProgramFiles || 'C:\\Program Files';
@@ -315,11 +315,11 @@ export function buildTargetCatalog(
       requiresAdmin: false,
       labelId: 'Pangkas Store pnpm Tak Terpakai',
       labelEn: 'Prune Unused pnpm Store',
-      descriptionId: 'Menjalankan perintah resmi "pnpm store prune" untuk menghapus paket yatim dengan aman.',
-      descriptionEn: 'Runs official "pnpm store prune" to remove unreferenced packages safely.',
+      descriptionId: 'Menjalankan perintah resmi "pnpm store prune" untuk menghapus paket yatim dengan aman (ukuran dihitung saat perintah berjalan).',
+      descriptionEn: 'Runs official "pnpm store prune" to remove unreferenced packages safely (size reclaimed is computed during prune).',
       impactId: 'Aman. Hardlink proyek aktif tetap utuh; dilewati bila pnpm tidak terpasang.',
       impactEn: 'Safe. Active project hardlinks remain intact; skipped if pnpm is not installed.',
-      paths: [path.join(env.localAppData, 'pnpm')],
+      paths: [],
     },
     {
       id: 'downloaded-installations',

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   ShieldCheck,
@@ -15,6 +15,7 @@ import {
   ArrowRight,
 } from 'lucide-react';
 import type {
+  AdminAction,
   CleanRequest,
   CleanResult,
   DiskDriveMetric,
@@ -23,7 +24,7 @@ import type {
   ScanSummary,
   ScanTargetResult,
 } from '../../../shared/types.js';
-import { formatBytes } from '../lib/format.js';
+import { formatBytes, formatNumber } from '../lib/format.js';
 import { getText } from '../lib/i18n.js';
 import { StorageRibbon, type RibbonSegmentKey } from './StorageRibbon.js';
 
@@ -32,16 +33,21 @@ type FilterTab = 'all' | 'tier1' | 'tier2' | 'admin';
 interface CleanerTabProps {
   lang: Language;
   dryRun: boolean;
-  onToggleDryRun: () => void;
   scanSummary: ScanSummary | null;
   scanning: boolean;
   cleaning: boolean;
   cleanResult: CleanResult | null;
   primaryDrive: DiskDriveMetric | null;
   protectedZones: ProtectedZone[];
+  adminQueue?: AdminAction[];
+  applyingAdmin?: boolean;
+  ribbonFilter?: RibbonSegmentKey;
+  onRibbonFilterChange?: (seg: RibbonSegmentKey) => void;
   onScan: () => void;
   onClean: (req: CleanRequest) => void;
   onQueueAdminTarget: (targetId: string) => void;
+  onApplyAdminQueue?: () => void;
+  onConfirmOpenChange?: (open: boolean) => void;
 }
 
 export const CleanerTab: React.FC<CleanerTabProps> = ({
@@ -53,20 +59,51 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
   cleanResult,
   primaryDrive,
   protectedZones,
+  adminQueue = [],
+  applyingAdmin = false,
+  ribbonFilter: controlledRibbonFilter,
+  onRibbonFilterChange,
   onScan,
   onClean,
   onQueueAdminTarget,
+  onApplyAdminQueue,
+  onConfirmOpenChange,
 }) => {
   const t = getText(lang);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [selectedDownloads, setSelectedDownloads] = useState<Set<string>>(new Set());
   const [inspectedId, setInspectedId] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<FilterTab>('all');
-  const [ribbonFilter, setRibbonFilter] = useState<RibbonSegmentKey>('all');
+  const [localRibbonFilter, setLocalRibbonFilter] = useState<RibbonSegmentKey>('all');
   const [query, setQuery] = useState('');
   const [showProtected, setShowProtected] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
-  const [queuedNoticeId, setQueuedNoticeId] = useState<string | null>(null);
+
+  const confirmDialogRef = useRef<HTMLDivElement>(null);
+  const cancelBtnRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  const ribbonFilter = controlledRibbonFilter ?? localRibbonFilter;
+  const setRibbonFilter = (seg: RibbonSegmentKey) => {
+    setLocalRibbonFilter(seg);
+    onRibbonFilterChange?.(seg);
+  };
+
+  // Sync confirmOpen state with parent (blocks Ctrl+K while dialog is open)
+  useEffect(() => {
+    onConfirmOpenChange?.(confirmOpen);
+  }, [confirmOpen, onConfirmOpenChange]);
+
+  // Initial focus + focus restoration for confirmation dialog
+  useEffect(() => {
+    if (!confirmOpen) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    const timer = window.setTimeout(() => cancelBtnRef.current?.focus(), 0);
+    return () => {
+      window.clearTimeout(timer);
+      previousFocusRef.current?.focus?.();
+    };
+  }, [confirmOpen]);
 
   // Auto-select ONLY non-admin Tier 1 safe items with bytes > 0 after a fresh scan
   useEffect(() => {
@@ -85,16 +122,6 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
     setInspectedId(firstNonEmpty?.id ?? null);
   }, [scanSummary]);
 
-  // Escape key closes confirmation dialog
-  useEffect(() => {
-    if (!confirmOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setConfirmOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [confirmOpen]);
-
   const filteredTargets = useMemo(() => {
     if (!scanSummary) return [];
     const q = query.trim().toLowerCase();
@@ -103,14 +130,19 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
         if (filterTab === 'tier1' && item.tier !== 1) return false;
         if (filterTab === 'tier2' && item.tier !== 2) return false;
         if (filterTab === 'admin' && !item.requiresAdmin) return false;
-        if (ribbonFilter === 'browser' && !(item.tier === 1 && item.category === 'browser')) return false;
+        if (ribbonFilter === 'browser' && !(item.tier === 1 && item.category === 'browser'))
+          return false;
         if (
           ribbonFilter === 'gpu-app' &&
-          !(item.tier === 1 && (item.category === 'gpu' || item.category === 'app' || item.category === 'system'))
+          !(
+            item.tier === 1 &&
+            (item.category === 'gpu' || item.category === 'app' || item.category === 'system')
+          )
         ) {
           return false;
         }
-        if (ribbonFilter === 'dev' && !(item.tier === 1 && item.category === 'developer')) return false;
+        if (ribbonFilter === 'dev' && !(item.tier === 1 && item.category === 'developer'))
+          return false;
         if (ribbonFilter === 'tier2' && item.tier !== 2) return false;
         if (q) {
           const label = (lang === 'id' ? item.labelId : item.labelEn).toLowerCase();
@@ -136,6 +168,9 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
       null
     );
   }, [scanSummary, inspectedId, filteredTargets]);
+
+  const isTargetQueuedInAdmin = (targetId: string) =>
+    adminQueue.some((a) => a.type === 'admin-cache' && a.targetId === targetId);
 
   const toggleTarget = (item: ScanTargetResult) => {
     if (item.requiresAdmin) return;
@@ -217,15 +252,41 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
     });
   };
 
+  const handleDialogKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setConfirmOpen(false);
+    } else if (e.key === 'Tab') {
+      const container = confirmDialogRef.current;
+      if (!container) return;
+      const focusables = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
+
   const categoryDotColor = (item: ScanTargetResult) => {
-    if (item.tier === 2) return '#fbbf24';
-    if (item.category === 'browser') return '#38bdf8';
-    if (item.category === 'developer') return '#a78bfa';
-    return '#34d399';
+    if (item.tier === 2) return 'var(--series-review)';
+    if (item.category === 'browser') return 'var(--series-browser)';
+    if (item.category === 'developer') return 'var(--series-dev)';
+    return 'var(--series-gpu-app)';
   };
 
   return (
-    <div className="space-y-4 pb-24 cud-animate-in">
+    <div className="space-y-4 pb-36 sm:pb-24 cud-animate-in">
       {/* Header Row */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
@@ -238,7 +299,7 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
           disabled={scanning}
           className="cud-cta inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-60"
         >
-          <Search className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
+          <Search className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} aria-hidden="true" />
           <span>{scanning ? t.scanning : t.scanNow}</span>
         </button>
       </div>
@@ -258,6 +319,7 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
       {/* Dry-Run Banner */}
       {dryRun && (
         <div
+          role="status"
           className="flex items-center gap-3 px-4 py-3 rounded-xl text-xs"
           style={{
             background: 'var(--tier-review-soft)',
@@ -265,7 +327,7 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
             color: 'var(--tier-review)',
           }}
         >
-          <FlaskConical className="w-4 h-4 shrink-0" />
+          <FlaskConical className="w-4 h-4 shrink-0" aria-hidden="true" />
           <div>
             <strong className="font-semibold">{t.dryRunBannerTitle}</strong> — {t.dryRunBannerDesc}
           </div>
@@ -275,6 +337,8 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
       {/* Cleanup Result Strip */}
       {cleanResult && (
         <div
+          role="status"
+          aria-live="polite"
           className="rounded-xl p-4 space-y-3 cud-animate-in"
           style={{
             background: 'var(--tier-safe-soft)',
@@ -282,12 +346,14 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
           }}
         >
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--tier-safe)]">
-            <CheckCircle2 className="w-4 h-4" />
+            <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
             <span>{cleanResult.dryRun ? t.resultSimTitle : t.resultTitle}</span>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
             <div className="rounded-lg p-2.5 bg-[var(--bg-surface)] border">
-              <div className="text-[var(--ink-muted)]">{t.resultFreed}</div>
+              <div className="text-[var(--ink-muted)]">
+                {cleanResult.dryRun ? t.resultSimFreed : t.resultFreed}
+              </div>
               <div className="text-base font-bold font-mono tabular-nums text-[var(--tier-safe)] mt-0.5">
                 {formatBytes(cleanResult.totalFreedBytes)}
               </div>
@@ -295,19 +361,19 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
             <div className="rounded-lg p-2.5 bg-[var(--bg-surface)] border">
               <div className="text-[var(--ink-muted)]">{t.resultDeleted}</div>
               <div className="text-base font-bold font-mono tabular-nums mt-0.5">
-                {cleanResult.totalDeletedFiles.toLocaleString()}
+                {formatNumber(cleanResult.totalDeletedFiles, lang)}
               </div>
             </div>
             <div className="rounded-lg p-2.5 bg-[var(--bg-surface)] border">
               <div className="text-[var(--ink-muted)]">{t.resultSkipped}</div>
               <div className="text-base font-bold font-mono tabular-nums mt-0.5">
-                {cleanResult.totalSkippedFiles.toLocaleString()}
+                {formatNumber(cleanResult.totalSkippedFiles, lang)}
               </div>
             </div>
             <div className="rounded-lg p-2.5 bg-[var(--bg-surface)] border">
               <div className="text-[var(--ink-muted)]">{t.resultRecycled}</div>
               <div className="text-base font-bold font-mono tabular-nums mt-0.5">
-                {cleanResult.recycledCount}
+                {formatNumber(cleanResult.recycledCount, lang)}
                 {cleanResult.recycledBytes > 0 ? ` (${formatBytes(cleanResult.recycledBytes)})` : ''}
               </div>
             </div>
@@ -322,7 +388,7 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
             className="w-11 h-11 rounded-xl mx-auto flex items-center justify-center"
             style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-strong)' }}
           >
-            <Search className="w-5 h-5 text-[var(--ink-secondary)]" />
+            <Search className="w-5 h-5 text-[var(--ink-secondary)]" aria-hidden="true" />
           </div>
           <h2 className="text-base font-semibold">{t.emptyPromptTitle}</h2>
           <p className="text-xs text-[var(--ink-secondary)] max-w-md mx-auto leading-relaxed">
@@ -334,7 +400,7 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
             disabled={scanning}
             className="cud-cta mt-1 inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-xs font-semibold cursor-pointer"
           >
-            <Search className="w-3.5 h-3.5" />
+            <Search className="w-3.5 h-3.5" aria-hidden="true" />
             <span>{scanning ? t.scanning : t.scanNow}</span>
           </button>
         </div>
@@ -353,54 +419,57 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
                       ['tier2', t.filterTier2],
                       ['admin', t.filterAdmin],
                     ] as Array<[FilterTab, string]>
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      type="button"
-                      onClick={() => {
-                        setFilterTab(id);
-                        setRibbonFilter('all');
-                      }}
-                      className="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
-                      style={{
-                        background: filterTab === id && ribbonFilter === 'all' ? 'var(--bg-elevated)' : 'transparent',
-                        color: filterTab === id && ribbonFilter === 'all' ? 'var(--ink-primary)' : 'var(--ink-muted)',
-                        border:
-                          filterTab === id && ribbonFilter === 'all'
+                  ).map(([id, label]) => {
+                    const isActive = filterTab === id && ribbonFilter === 'all';
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        aria-pressed={isActive}
+                        onClick={() => {
+                          setFilterTab(id);
+                          setRibbonFilter('all');
+                        }}
+                        className="min-h-6 px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                        style={{
+                          background: isActive ? 'var(--bg-elevated)' : 'transparent',
+                          color: isActive ? 'var(--ink-primary)' : 'var(--ink-muted)',
+                          border: isActive
                             ? '1px solid var(--border-strong)'
                             : '1px solid transparent',
-                      }}
-                    >
-                      {label}
-                    </button>
-                  ))}
+                        }}
+                      >
+                        {label}
+                      </button>
+                    );
+                  })}
                 </div>
                 <div className="flex items-center gap-2 text-[11px]">
                   <button
                     type="button"
                     onClick={selectAllTier1}
-                    className="text-[var(--tier-safe)] hover:underline font-medium cursor-pointer"
+                    className="min-h-6 px-1 text-[var(--tier-safe)] hover:underline font-medium cursor-pointer"
                   >
                     {t.selectAllSafe}
                   </button>
-                  <span className="text-[var(--border-strong)]">·</span>
+                  <span className="text-[var(--border-strong)]" aria-hidden="true">
+                    ·
+                  </span>
                   <button
                     type="button"
                     onClick={clearAllSelection}
-                    className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                    className="min-h-6 px-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
                   >
                     {t.clearSelection}
                   </button>
                 </div>
               </div>
 
-              <div
-                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg"
-                style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-hairline)' }}
-              >
-                <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
+              <div className="cud-input-wrap flex items-center gap-2 px-2.5 py-1.5 rounded-lg">
+                <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" aria-hidden="true" />
                 <input
                   type="text"
+                  aria-label={t.filterSearchAria}
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
                   placeholder={t.filterSearchPlaceholder}
@@ -411,87 +480,124 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
 
             {/* Rows */}
             <div className="divide-y max-h-[500px] overflow-y-auto">
-              {filteredTargets.map((item) => {
-                const checked = selectedIds.has(item.id);
-                const isInspected = inspectedTarget?.id === item.id;
-                const label = lang === 'id' ? item.labelId : item.labelEn;
-                const barPct = item.bytes > 0 ? Math.max(3, (item.bytes / maxTargetBytes) * 100) : 0;
+              {filteredTargets.length === 0 ? (
+                <div className="p-8 text-center text-xs text-[var(--ink-muted)]">
+                  {t.filterNoMatches}
+                </div>
+              ) : (
+                filteredTargets.map((item) => {
+                  const checked = selectedIds.has(item.id);
+                  const isInspected = inspectedTarget?.id === item.id;
+                  const label = lang === 'id' ? item.labelId : item.labelEn;
+                  const barPct = item.bytes > 0 ? Math.max(3, (item.bytes / maxTargetBytes) * 100) : 0;
+                  const isEmptyAndNonCommand =
+                    item.bytes === 0 && item.fileCount === 0 && item.deleteMode !== 'command';
 
-                return (
-                  <div
-                    key={item.id}
-                    onClick={() => setInspectedId(item.id)}
-                    className="px-3.5 py-2.5 flex items-center gap-3 cursor-pointer transition-colors"
-                    style={{
-                      background: isInspected ? 'var(--bg-elevated)' : 'transparent',
-                    }}
-                  >
-                    {!item.requiresAdmin ? (
-                      <input
-                        type="checkbox"
-                        aria-label={label}
-                        checked={checked}
-                        disabled={item.bytes === 0 && item.deleteMode !== 'command'}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={() => toggleTarget(item)}
-                        className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer disabled:opacity-35 shrink-0"
-                      />
-                    ) : (
-                      <KeyRound className="w-3.5 h-3.5 text-[var(--tier-review)] shrink-0" />
-                    )}
-
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: categoryDotColor(item) }}
-                    />
-
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-medium truncate">{label}</span>
-                        <span
-                          className="font-mono text-xs tabular-nums font-semibold shrink-0"
-                          style={{
-                            color:
-                              item.bytes === 0
-                                ? 'var(--ink-muted)'
-                                : item.tier === 1
-                                  ? 'var(--ink-primary)'
-                                  : 'var(--tier-review)',
-                          }}
-                        >
-                          {formatBytes(item.bytes)}
-                        </span>
-                      </div>
-
-                      <div className="mt-1.5 flex items-center justify-between gap-3">
-                        <div className="flex-1 h-1 rounded-full bg-[var(--bg-inset)] overflow-hidden">
-                          <div
-                            className="h-full rounded-full transition-all duration-300"
-                            style={{
-                              width: `${barPct}%`,
-                              backgroundColor: categoryDotColor(item),
-                              opacity: checked ? 1 : 0.45,
-                            }}
+                  return (
+                    <div
+                      key={item.id}
+                      className="px-2.5 py-1.5 flex items-center gap-1.5 transition-colors"
+                      style={{
+                        background: isInspected ? 'var(--bg-elevated)' : 'transparent',
+                      }}
+                    >
+                      {!item.requiresAdmin ? (
+                        <label className="w-7 h-7 flex items-center justify-center shrink-0 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            aria-label={label}
+                            checked={checked}
+                            disabled={isEmptyAndNonCommand}
+                            onChange={() => toggleTarget(item)}
+                            className="w-4 h-4 rounded cursor-pointer disabled:opacity-35"
+                            style={{ accentColor: 'var(--tier-safe)' }}
                           />
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0 text-[10.5px] font-mono text-[var(--ink-muted)]">
-                          {item.deleteMode === 'recycle-bin' && (
-                            <span className="text-sky-400">{t.recycleBinNote}</span>
-                          )}
-                          {item.requiresAdmin && (
-                            <span className="text-[var(--tier-review)]">{t.adminBadge}</span>
-                          )}
-                          {item.fileCount > 0 && (
-                            <span>
-                              {item.fileCount.toLocaleString()} {t.filesUnit}
+                        </label>
+                      ) : (
+                        <span
+                          className="w-7 h-7 flex items-center justify-center shrink-0"
+                          aria-hidden="true"
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-[var(--tier-review)]" />
+                        </span>
+                      )}
+
+                      <button
+                        type="button"
+                        aria-pressed={isInspected}
+                        onClick={() => setInspectedId(item.id)}
+                        className="flex-1 min-w-0 py-1.5 px-1.5 rounded-lg flex items-center gap-2.5 text-left cursor-pointer"
+                      >
+                        <span
+                          className="w-2 h-2 rounded-full shrink-0"
+                          aria-hidden="true"
+                          style={{ backgroundColor: categoryDotColor(item) }}
+                        />
+
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[13px] font-medium truncate text-[var(--ink-primary)]">
+                              {label}
                             </span>
-                          )}
+                            <span
+                              className="font-mono text-xs tabular-nums font-semibold shrink-0"
+                              style={{
+                                color:
+                                  item.bytes === 0
+                                    ? 'var(--ink-muted)'
+                                    : item.tier === 1
+                                      ? 'var(--ink-primary)'
+                                      : 'var(--tier-review)',
+                              }}
+                            >
+                              {formatBytes(item.bytes)}
+                            </span>
+                          </div>
+
+                          <div className="mt-1.5 flex items-center justify-between gap-3">
+                            <div className="flex-1 h-1 rounded-full bg-[var(--bg-inset)] overflow-hidden">
+                              <div
+                                className="h-full rounded-full transition-all duration-300"
+                                style={{
+                                  width: `${barPct}%`,
+                                  backgroundColor: categoryDotColor(item),
+                                  opacity: checked ? 1 : 0.45,
+                                }}
+                              />
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0 text-[10.5px] font-mono text-[var(--ink-muted)]">
+                              {item.deleteMode === 'recycle-bin' && (
+                                <span style={{ color: 'var(--series-browser)' }}>
+                                  {t.recycleBinNote}
+                                </span>
+                              )}
+                              {item.requiresAdmin && (
+                                <span className="text-[var(--tier-review)]">{t.adminBadge}</span>
+                              )}
+                              {item.requiresAdmin && isTargetQueuedInAdmin(item.id) && (
+                                <span
+                                  className="px-1 py-0.5 rounded text-[10px]"
+                                  style={{
+                                    background: 'var(--badge-queued-bg)',
+                                    color: 'var(--badge-queued-ink)',
+                                  }}
+                                >
+                                  {t.queuedBadge}
+                                </span>
+                              )}
+                              {item.fileCount > 0 && (
+                                <span>
+                                  {formatNumber(item.fileCount, lang)} {t.filesUnit}
+                                </span>
+                              )}
+                            </div>
+                          </div>
                         </div>
-                      </div>
+                      </button>
                     </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
 
@@ -515,9 +621,9 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
                       }}
                     >
                       {inspectedTarget.tier === 1 ? (
-                        <ShieldCheck className="w-3.5 h-3.5" />
+                        <ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />
                       ) : (
-                        <ShieldAlert className="w-3.5 h-3.5" />
+                        <ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />
                       )}
                       {inspectedTarget.tier === 1 ? t.tier1Badge : t.tier2Badge}
                     </span>
@@ -575,35 +681,49 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
                     </div>
                   )}
 
-                  {/* Admin Queue Action (keeps user in Cleaner tab!) */}
-                  {inspectedTarget.requiresAdmin && inspectedTarget.bytes > 0 && (
-                    <div className="pt-1 flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onQueueAdminTarget(inspectedTarget.id);
-                          setQueuedNoticeId(inspectedTarget.id);
-                        }}
-                        className="cud-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer"
-                      >
-                        <KeyRound className="w-3.5 h-3.5 text-[var(--tier-review)]" />
-                        <span>{t.queueAdminBtn}</span>
-                      </button>
-                      {queuedNoticeId === inspectedTarget.id && (
-                        <span className="text-[11px] text-[var(--tier-safe)] font-medium">
-                          ✓ {t.queuedBadge}
-                        </span>
-                      )}
-                    </div>
-                  )}
+                  {/* Synced Admin Queue Actions (state derived directly from adminQueue!) */}
+                  {inspectedTarget.requiresAdmin && inspectedTarget.bytes > 0 && (() => {
+                    const queued = isTargetQueuedInAdmin(inspectedTarget.id);
+                    return (
+                      <div className="pt-1 flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={applyingAdmin}
+                          onClick={() => onQueueAdminTarget(inspectedTarget.id)}
+                          className="cud-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-50"
+                          style={
+                            queued
+                              ? { borderColor: 'var(--tier-review)', color: 'var(--tier-review)' }
+                              : undefined
+                          }
+                        >
+                          <KeyRound className="w-3.5 h-3.5 text-[var(--tier-review)]" aria-hidden="true" />
+                          <span>{queued ? t.removeAdminQueueBtn : t.queueAdminBtn}</span>
+                        </button>
+                        {queued && onApplyAdminQueue && (
+                          <button
+                            type="button"
+                            disabled={applyingAdmin}
+                            onClick={onApplyAdminQueue}
+                            className="cud-cta inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-60"
+                          >
+                            <span>{applyingAdmin ? t.applyingAdmin : t.applyAdminBtn}</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Per-file Downloads Installer Selector inside Inspector */}
                   {inspectedTarget.id === 'downloads-installers' &&
                     scanSummary.downloadInstallers.length > 0 && (
                       <div className="space-y-2 pt-1">
                         <div className="flex items-center justify-between text-xs">
-                          <span className="inline-flex items-center gap-1.5 font-medium text-sky-400">
-                            <Recycle className="w-3.5 h-3.5" />
+                          <span
+                            className="inline-flex items-center gap-1.5 font-medium"
+                            style={{ color: 'var(--series-browser)' }}
+                          >
+                            <Recycle className="w-3.5 h-3.5" aria-hidden="true" />
                             {selectedDownloads.size}/{scanSummary.downloadInstallers.length} (.exe/.msi)
                           </span>
                           <button
@@ -623,7 +743,7 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
                                 setSelectedIds(next);
                               }
                             }}
-                            className="text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+                            className="min-h-6 px-1 text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
                           >
                             {selectedDownloads.size === scanSummary.downloadInstallers.length
                               ? t.clearSelection
@@ -648,7 +768,8 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
                                   type="checkbox"
                                   checked={selectedDownloads.has(dl.name)}
                                   onChange={() => toggleDownloadFile(dl.name)}
-                                  className="accent-amber-500"
+                                  className="w-4 h-4 shrink-0"
+                                  style={{ accentColor: 'var(--series-review)' }}
                                 />
                                 <span className="font-mono truncate">{dl.name}</span>
                               </span>
@@ -670,24 +791,26 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
             <div className="cud-panel rounded-xl overflow-hidden">
               <button
                 type="button"
+                aria-expanded={showProtected}
+                aria-controls="cud-tier3-vault"
                 onClick={() => setShowProtected((v) => !v)}
                 className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--bg-elevated)] transition-colors"
               >
                 <span className="flex items-center gap-2 text-xs font-semibold text-[var(--tier-locked)]">
-                  <FolderLock className="w-4 h-4 shrink-0" />
+                  <FolderLock className="w-4 h-4 shrink-0" aria-hidden="true" />
                   <span>
                     {t.tier3Button} ({protectedZones.length})
                   </span>
                 </span>
                 {showProtected ? (
-                  <ChevronUp className="w-4 h-4 text-[var(--ink-muted)]" />
+                  <ChevronUp className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
                 ) : (
-                  <ChevronDown className="w-4 h-4 text-[var(--ink-muted)]" />
+                  <ChevronDown className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
                 )}
               </button>
 
               {showProtected && (
-                <div className="px-4 pb-4 pt-1 border-t space-y-2 text-xs">
+                <div id="cud-tier3-vault" className="px-4 pb-4 pt-1 border-t space-y-2 text-xs">
                   <p className="text-[11.5px] text-[var(--ink-secondary)]">{t.tier3Desc}</p>
                   <div className="space-y-1.5">
                     {protectedZones.map((zone) => (
@@ -699,7 +822,7 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
                           border: '1px solid var(--border-hairline)',
                         }}
                       >
-                        <Lock className="w-3 h-3 mt-0.5 text-[var(--tier-locked)] shrink-0" />
+                        <Lock className="w-3 h-3 mt-0.5 text-[var(--tier-locked)] shrink-0" aria-hidden="true" />
                         <div className="min-w-0">
                           <div className="font-medium text-[var(--ink-primary)] text-[11.5px]">
                             {lang === 'id' ? zone.labelId : zone.labelEn}
@@ -720,50 +843,56 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
 
       {/* DaisyDisk-Inspired Bottom Collector Dock */}
       {scanSummary && (
-        <div className="fixed bottom-4 left-4 right-4 md:left-[264px] z-30 max-w-6xl mx-auto">
-          <div
-            className="rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 backdrop-blur-md"
-            style={{
-              background: 'color-mix(in srgb, var(--bg-surface) 92%, transparent)',
-              border: '1px solid var(--border-strong)',
-              boxShadow: '0 16px 40px rgba(0,0,0,0.4), var(--specular-top)',
-            }}
-          >
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
-              <div>
-                <span className="text-[var(--ink-muted)]">{t.selectedSummary}: </span>
-                <strong className="font-mono tabular-nums text-sm text-[var(--tier-safe)]">
-                  {formatBytes(immediateBytes)}
-                </strong>
-              </div>
-              {recycleBinBytes > 0 && (
+        <div className="fixed bottom-4 left-0 right-0 md:left-60 px-4 md:px-7 z-40 pointer-events-none cud-animate-in">
+          <div className="max-w-6xl mx-auto pointer-events-auto">
+            <div
+              className="rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 backdrop-blur-md"
+              style={{
+                background: 'color-mix(in srgb, var(--bg-surface) 92%, transparent)',
+                border: '1px solid var(--border-strong)',
+                boxShadow: 'var(--shadow-dock)',
+              }}
+            >
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
                 <div>
-                  <span className="text-[var(--ink-muted)]">{t.recycledSummary}: </span>
-                  <strong className="font-mono tabular-nums text-sm text-[var(--tier-review)]">
-                    {formatBytes(recycleBinBytes)}
+                  <span className="text-[var(--ink-muted)]">{t.selectedSummary}: </span>
+                  <strong className="font-mono tabular-nums text-sm text-[var(--tier-safe)]">
+                    {formatBytes(immediateBytes)}
                   </strong>
                 </div>
-              )}
-              <span className="font-mono text-[11px] text-[var(--ink-muted)]">
-                ({selectedTargetsList.length})
-              </span>
-            </div>
+                {recycleBinBytes > 0 && (
+                  <div>
+                    <span className="text-[var(--ink-muted)]">{t.recycledSummary}: </span>
+                    <strong className="font-mono tabular-nums text-sm text-[var(--tier-review)]">
+                      {formatBytes(recycleBinBytes)}
+                    </strong>
+                  </div>
+                )}
+                <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                  ({selectedTargetsList.length})
+                </span>
+              </div>
 
-            <button
-              type="button"
-              disabled={cleaning || selectedTargetsList.length === 0}
-              onClick={() => setConfirmOpen(true)}
-              className="cud-cta inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-35"
-            >
-              {dryRun ? <FlaskConical className="w-3.5 h-3.5" /> : <Trash2 className="w-3.5 h-3.5" />}
-              <span>{cleaning ? t.cleaning : dryRun ? t.simulateCta : t.cleanCta}</span>
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+              <button
+                type="button"
+                disabled={cleaning || selectedTargetsList.length === 0}
+                onClick={() => setConfirmOpen(true)}
+                className="cud-cta inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-35"
+              >
+                {dryRun ? (
+                  <FlaskConical className="w-3.5 h-3.5" aria-hidden="true" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                )}
+                <span>{cleaning ? t.cleaning : dryRun ? t.simulateCta : t.cleanCta}</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Precision Confirmation Dialog */}
+      {/* Precision Confirmation Dialog (with Focus Trap & Restore) */}
       {confirmOpen && (
         <div
           role="dialog"
@@ -771,13 +900,15 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
           aria-labelledby="cud-confirm-title"
           className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setConfirmOpen(false)}
+          onKeyDown={handleDialogKeyDown}
         >
           <div
+            ref={confirmDialogRef}
             className="w-full max-w-lg rounded-2xl p-6 space-y-4 cud-animate-in"
             style={{
               background: 'var(--bg-surface)',
               border: '1px solid var(--border-strong)',
-              boxShadow: '0 24px 64px rgba(0,0,0,0.6), var(--specular-top)',
+              boxShadow: 'var(--shadow-modal)',
             }}
             onClick={(e) => e.stopPropagation()}
           >
@@ -825,15 +956,26 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
               </p>
             )}
 
-            <div className="flex items-center justify-between pt-3 border-t">
-              <div className="text-xs text-[var(--ink-secondary)]">
-                {t.selectedSummary}:{' '}
-                <strong className="font-mono tabular-nums text-sm text-[var(--tier-safe)]">
-                  {formatBytes(immediateBytes)}
-                </strong>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t">
+              <div className="text-xs text-[var(--ink-secondary)] space-y-0.5">
+                <div>
+                  {t.selectedSummary}:{' '}
+                  <strong className="font-mono tabular-nums text-sm text-[var(--tier-safe)]">
+                    {formatBytes(immediateBytes)}
+                  </strong>
+                </div>
+                {recycleBinBytes > 0 && (
+                  <div>
+                    {t.recycledSummary}:{' '}
+                    <strong className="font-mono tabular-nums text-xs text-[var(--tier-review)]">
+                      {formatBytes(recycleBinBytes)}
+                    </strong>
+                  </div>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <button
+                  ref={cancelBtnRef}
                   type="button"
                   onClick={() => setConfirmOpen(false)}
                   className="cud-btn-secondary px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer"

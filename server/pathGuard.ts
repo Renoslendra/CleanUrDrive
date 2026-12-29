@@ -55,12 +55,46 @@ const SENSITIVE_BROWSER_SEGMENTS = new Set([
   'webstorage',
   'extensions',
   'login data',
+  'login data for account',
   'cookies',
+  'cookies-journal',
   'bookmarks',
+  'bookmarks.bak',
   'history',
+  'history-journal',
   'web data',
+  'web data-journal',
   'local storage',
+  'preferences',
+  'secure preferences',
+  'sessions',
+  'session storage',
+  'trust tokens',
 ]);
+
+function canonicalizeExistingPrefix(inputPath: string): string {
+  const resolved = path.win32.resolve(inputPath);
+  // Walk up until we find an existing path so Windows 8.3 short names (e.g. DOCUME~1) expand via native realpath
+  const tailParts: string[] = [];
+  let cursor = resolved;
+  while (cursor) {
+    try {
+      const real = fs.realpathSync.native(cursor);
+      return tailParts.length > 0 ? path.win32.join(real, ...tailParts.reverse()) : real;
+    } catch (err: any) {
+      if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
+        const parent = path.win32.dirname(cursor);
+        if (parent === cursor) break;
+        tailParts.push(path.win32.basename(cursor));
+        cursor = parent;
+        continue;
+      }
+      // On non-ENOENT errors (e.g. EACCES), keep resolved path so caller still checks denylist
+      break;
+    }
+  }
+  return resolved;
+}
 
 export function isHardBlockedPath(targetPath: string, env: WindowsEnvPaths): boolean {
   if (!targetPath || targetPath.startsWith('\\\\')) {
@@ -72,51 +106,69 @@ export function isHardBlockedPath(targetPath: string, env: WindowsEnvPaths): boo
     return true;
   }
 
-  const normalized = normalizeWinPath(resolved);
+  const normalizedCandidates = new Set<string>([
+    normalizeWinPath(resolved),
+    normalizeWinPath(canonicalizeExistingPrefix(resolved)),
+  ]);
 
-  for (const blocked of getTier3BlockedRoots(env)) {
-    if (isSubpathOrEqual(normalized, blocked) || isSubpathOrEqual(blocked, normalized)) {
-      return true;
-    }
-  }
+  const blockedRoots = getTier3BlockedRoots(env).flatMap((b) => [
+    normalizeWinPath(b),
+    normalizeWinPath(canonicalizeExistingPrefix(b)),
+  ]);
 
-  // Block Downloads root directory itself and any subfolder under Downloads
-  const downloadsRoot = normalizeWinPath(path.join(env.userProfile, 'Downloads'));
-  if (normalized === downloadsRoot) {
-    return true;
-  }
-  if (normalized.startsWith(`${downloadsRoot}\\`)) {
-    const rel = normalized.slice(downloadsRoot.length + 1);
-    const hasSubfolder = rel.includes('\\');
-    if (hasSubfolder) {
-      return true;
-    }
-    const ext = path.extname(rel).toLowerCase();
-    if (ext !== '.exe' && ext !== '.msi') {
-      return true;
-    }
-  }
-
-  // Block sensitive browser user-data segments after "\user data\"
-  for (const marker of ['\\edge\\user data\\', '\\chrome\\user data\\', '\\brave-browser\\user data\\']) {
-    const idx = normalized.indexOf(marker);
-    if (idx !== -1) {
-      const tail = normalized.slice(idx + marker.length);
-      const segments = tail.split('\\');
-      for (const seg of segments) {
-        if (SENSITIVE_BROWSER_SEGMENTS.has(seg)) {
-          return true;
-        }
-      }
-      if (tail.includes('service worker\\database')) {
+  for (const normalized of normalizedCandidates) {
+    for (const blocked of blockedRoots) {
+      if (isSubpathOrEqual(normalized, blocked) || isSubpathOrEqual(blocked, normalized)) {
         return true;
       }
     }
-  }
 
-  // Block uv-receipt.json specifically
-  if (normalized.endsWith('\\uv\\uv-receipt.json')) {
-    return true;
+    // Block Downloads root directory itself and any subfolder under Downloads
+    const downloadsRoots = new Set([
+      normalizeWinPath(path.join(env.userProfile, 'Downloads')),
+      normalizeWinPath(canonicalizeExistingPrefix(path.join(env.userProfile, 'Downloads'))),
+    ]);
+    for (const downloadsRoot of downloadsRoots) {
+      if (normalized === downloadsRoot) {
+        return true;
+      }
+      if (normalized.startsWith(`${downloadsRoot}\\`)) {
+        const rel = normalized.slice(downloadsRoot.length + 1);
+        const hasSubfolder = rel.includes('\\');
+        if (hasSubfolder) {
+          return true;
+        }
+        const ext = path.extname(rel).toLowerCase();
+        if (ext !== '.exe' && ext !== '.msi') {
+          return true;
+        }
+      }
+    }
+
+    // Block sensitive browser user-data segments after "\user data\" (or User Data root itself)
+    for (const marker of ['\\edge\\user data', '\\chrome\\user data', '\\brave-browser\\user data']) {
+      if (normalized.endsWith(marker)) {
+        return true;
+      }
+      const idx = normalized.indexOf(`${marker}\\`);
+      if (idx !== -1) {
+        const tail = normalized.slice(idx + marker.length + 1);
+        const segments = tail.split('\\');
+        for (const seg of segments) {
+          if (SENSITIVE_BROWSER_SEGMENTS.has(seg)) {
+            return true;
+          }
+        }
+        if (tail.includes('service worker\\database')) {
+          return true;
+        }
+      }
+    }
+
+    // Block uv-receipt.json specifically
+    if (normalized.endsWith('\\uv\\uv-receipt.json')) {
+      return true;
+    }
   }
 
   return false;
@@ -128,17 +180,28 @@ export interface ReparseCheckFs {
 }
 
 /**
- * Fails closed: returns true if target is a symlink/junction OR if resolution fails
- * for any reason other than ENOENT/ENOTDIR (e.g. EACCES, EPERM, ELOOP).
+ * Fails closed: returns true if target is a symlink/junction (including dangling)
+ * OR if resolution fails for any reason other than ENOENT/ENOTDIR (e.g. EACCES, EPERM, ELOOP).
  */
 export function isReparsePointOrSymlink(targetPath: string, fsOps: ReparseCheckFs = {}): boolean {
   const lstat = fsOps.lstatSync ?? fs.lstatSync;
-  const realpath = fsOps.realpathSync ?? fs.realpathSync;
+  const customRealpath = fsOps.realpathSync;
+  const realpathNative = customRealpath ?? fs.realpathSync.native;
   try {
     const stat = lstat(targetPath);
     if (stat.isSymbolicLink()) return true;
-    const real = realpath(targetPath);
-    return normalizeWinPath(real) !== normalizeWinPath(targetPath);
+    const realTarget = realpathNative(targetPath);
+    if (customRealpath) {
+      return normalizeWinPath(realTarget) !== normalizeWinPath(targetPath);
+    }
+    const parent = path.win32.dirname(targetPath);
+    const base = path.win32.basename(targetPath);
+    if (parent && parent !== targetPath && !base.includes('~')) {
+      const realParent = realpathNative(parent);
+      const expected = path.win32.join(realParent, base);
+      return normalizeWinPath(realTarget) !== normalizeWinPath(expected);
+    }
+    return normalizeWinPath(realTarget) !== normalizeWinPath(targetPath);
   } catch (err: any) {
     if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') {
       return false;
@@ -157,8 +220,8 @@ export function assertSafeTargetPath(
   env: WindowsEnvPaths,
   options: SafePathOptions = {}
 ): string {
-  if (!candidatePath || candidatePath.startsWith('\\\\')) {
-    throw new SecurityViolationError('SECURITY_BLOCKED', 'UNC/device paths are forbidden');
+  if (!candidatePath || !allowedRoot || candidatePath.startsWith('\\\\') || allowedRoot.startsWith('\\\\')) {
+    throw new SecurityViolationError('SECURITY_BLOCKED', 'Empty or UNC/device paths are forbidden');
   }
 
   const resolvedCandidate = path.win32.resolve(candidatePath);
@@ -175,19 +238,12 @@ export function assertSafeTargetPath(
     );
   }
 
-  if (isHardBlockedPath(resolvedCandidate, env)) {
-    throw new SecurityViolationError(
-      'SECURITY_BLOCKED',
-      `Path falls inside Tier 3 protected zone: ${resolvedCandidate}`
-    );
-  }
-
   const checkReparse = options.checkReparsePoint ?? isReparsePointOrSymlink;
 
-  // Check symlink/junction on candidate and every existing parent up to allowedRoot
+  // Check symlink/junction on candidate and every parent up to allowedRoot BEFORE following via realpath
   let current = resolvedCandidate;
   while (isSubpathOrEqual(current, resolvedRoot)) {
-    if (fs.existsSync(current) && checkReparse(current)) {
+    if (checkReparse(current)) {
       throw new SecurityViolationError(
         'REPARSE_POINT_BLOCKED',
         `Symlink or junction refused: ${current}`
@@ -198,8 +254,17 @@ export function assertSafeTargetPath(
     current = parent;
   }
 
+  if (isHardBlockedPath(resolvedCandidate, env)) {
+    throw new SecurityViolationError(
+      'SECURITY_BLOCKED',
+      `Path falls inside Tier 3 protected zone: ${resolvedCandidate}`
+    );
+  }
+
   return resolvedCandidate;
 }
+
+const INVALID_WIN_FILENAME_CHARS = /[\x00-\x1f<>:"/\\|?*]/;
 
 export function validateDownloadsInstallerName(
   fileName: string,
@@ -209,10 +274,9 @@ export function validateDownloadsInstallerName(
   if (
     typeof fileName !== 'string' ||
     !fileName ||
-    fileName.includes('/') ||
-    fileName.includes('\\') ||
-    fileName.includes('..') ||
-    fileName.includes(':') ||
+    fileName === '.' ||
+    fileName === '..' ||
+    INVALID_WIN_FILENAME_CHARS.test(fileName) ||
     fileName.trim() !== fileName
   ) {
     throw new SecurityViolationError('INVALID_DOWNLOAD_FILENAME', `Invalid filename: ${fileName}`);
@@ -229,13 +293,18 @@ export function validateDownloadsInstallerName(
   const fullPath = path.join(downloadsDir, fileName);
   const safePath = assertSafeTargetPath(fullPath, downloadsDir, env);
 
-  if (fs.existsSync(safePath)) {
+  try {
     const st = fs.lstatSync(safePath);
     if (st.isSymbolicLink()) {
       throw new SecurityViolationError('REPARSE_POINT_BLOCKED', `Symlink installer refused: ${fileName}`);
     }
     if (!st.isFile()) {
       throw new SecurityViolationError('NOT_A_FILE', `Target is not a regular file: ${fileName}`);
+    }
+  } catch (err: any) {
+    if (err instanceof SecurityViolationError) throw err;
+    if (err?.code !== 'ENOENT' && err?.code !== 'ENOTDIR') {
+      throw new SecurityViolationError('REPARSE_POINT_BLOCKED', `Cannot verify file safely: ${fileName}`);
     }
   }
 
@@ -244,6 +313,16 @@ export function validateDownloadsInstallerName(
 
 const VERSION_DIR_PATTERN = /^\d+\.\d+\.\d+\.\d+$/;
 const FULL_APPVER_GLOBAL_REGEX = /<full_appver\s+value="(\d+\.\d+\.\d+\.\d+)"\s*\/?>/gi;
+const MAX_PRODUCT_INFO_BYTES = 1024 * 1024;
+
+function compareVersionTuples(a: string, b: string): number {
+  const pa = a.split('.').map(Number);
+  const pb = b.split('.').map(Number);
+  for (let i = 0; i < 4; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
 
 export function resolveCapCutOldVersions(appsDir: string): string[] {
   if (!fs.existsSync(appsDir) || isReparsePointOrSymlink(appsDir)) {
@@ -251,12 +330,16 @@ export function resolveCapCutOldVersions(appsDir: string): string[] {
   }
 
   const xmlPath = path.join(appsDir, 'ProductInfo.xml');
-  if (!fs.existsSync(xmlPath) || isReparsePointOrSymlink(xmlPath)) {
+  if (isReparsePointOrSymlink(xmlPath)) {
     return [];
   }
 
   let content: string;
   try {
+    const xmlSt = fs.lstatSync(xmlPath);
+    if (!xmlSt.isFile() || xmlSt.isSymbolicLink() || xmlSt.size > MAX_PRODUCT_INFO_BYTES) {
+      return [];
+    }
     content = fs.readFileSync(xmlPath, 'utf8');
   } catch {
     return [];
@@ -295,7 +378,8 @@ export function resolveCapCutOldVersions(appsDir: string): string[] {
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     if (!VERSION_DIR_PATTERN.test(entry.name)) continue;
-    if (entry.name === activeVersion) continue;
+    // Only select strictly OLDER builds; never delete active or staged newer updates
+    if (compareVersionTuples(entry.name, activeVersion) >= 0) continue;
     const candidate = path.join(appsDir, entry.name);
     if (isReparsePointOrSymlink(candidate)) continue;
     oldVersions.push(entry.name);

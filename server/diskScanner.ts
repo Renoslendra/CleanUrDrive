@@ -12,13 +12,20 @@ import { isReparsePointOrSymlink, normalizeWinPath, type WindowsEnvPaths } from 
 import { buildTargetCatalog } from './targetRegistry.js';
 
 const execFileAsync = promisify(execFile);
+const realpathNativeAsync = promisify(fs.realpath.native);
 
 async function isAsyncReparsePoint(targetPath: string): Promise<boolean> {
   try {
     const st = await fs.promises.lstat(targetPath);
     if (st.isSymbolicLink()) return true;
-    const real = await fs.promises.realpath(targetPath);
-    return normalizeWinPath(real) !== normalizeWinPath(targetPath);
+    const realTarget = await realpathNativeAsync(targetPath);
+    const parent = path.win32.dirname(targetPath);
+    const base = path.win32.basename(targetPath);
+    if (parent && parent !== targetPath && !base.includes('~')) {
+      const realParent = await realpathNativeAsync(parent);
+      return normalizeWinPath(realTarget) !== normalizeWinPath(path.win32.join(realParent, base));
+    }
+    return normalizeWinPath(realTarget) !== normalizeWinPath(targetPath);
   } catch (err: any) {
     if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return false;
     return true;
@@ -72,7 +79,7 @@ export async function measureDirectorySafe(
 export async function listRootDownloadInstallers(
   downloadsDir: string
 ): Promise<DownloadInstallerItem[]> {
-  if (!downloadsDir || !fs.existsSync(downloadsDir)) {
+  if (!downloadsDir || !fs.existsSync(downloadsDir) || isReparsePointOrSymlink(downloadsDir)) {
     return [];
   }
 
@@ -109,24 +116,42 @@ export async function listRootDownloadInstallers(
 
 export async function getWindowsRecycleBinStats(): Promise<{ bytes: number; fileCount: number }> {
   try {
-    const ps = [
-      "$s = New-Object -ComObject Shell.Application;",
-      "$rb = $s.NameSpace(0xA);",
-      "$items = $rb.Items();",
-      "$cnt = $items.Count;",
-      "$sz = 0L;",
-      "foreach ($it in $items) { $sz += [int64]$it.Size };",
-      "@{ bytes = $sz; fileCount = $cnt } | ConvertTo-Json -Compress",
-    ].join(' ');
+    // Use Win32 SHQueryRecycleBinW for exact 64-bit size & item count (avoids Shell COM 32-bit >2GB overflow)
+    const ps = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+[StructLayout(LayoutKind.Sequential, Pack = 4)]
+public struct SHQUERYRBINFO {
+  public uint cbSize;
+  public long i64Size;
+  public long i64NumItems;
+}
+public static class CudRecycleBin {
+  [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+  public static extern int SHQueryRecycleBin(string pszRootPath, ref SHQUERYRBINFO pSHQueryRBInfo);
+}
+"@
+$info = New-Object SHQUERYRBINFO
+$info.cbSize = [uint32][System.Runtime.InteropServices.Marshal]::SizeOf($info)
+$hr = [CudRecycleBin]::SHQueryRecycleBin($null, [ref]$info)
+if ($hr -eq 0) {
+  @{ bytes = [int64]$info.i64Size; fileCount = [int64]$info.i64NumItems } | ConvertTo-Json -Compress
+} else {
+  @{ bytes = 0L; fileCount = 0L } | ConvertTo-Json -Compress
+}
+`;
+    const encoded = Buffer.from(ps, 'utf16le').toString('base64');
     const { stdout } = await execFileAsync(
       'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-Command', ps],
-      { timeout: 8000 }
+      ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+      { timeout: 10000 }
     );
     const parsed = JSON.parse(stdout.trim());
     return {
-      bytes: Number(parsed.bytes) || 0,
-      fileCount: Number(parsed.fileCount) || 0,
+      bytes: Math.max(0, Number(parsed.bytes) || 0),
+      fileCount: Math.max(0, Number(parsed.fileCount) || 0),
     };
   } catch {
     return { bytes: 0, fileCount: 0 };

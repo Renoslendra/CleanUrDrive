@@ -166,4 +166,58 @@ describe('diskScanner, safeCleaner & historyStore', () => {
     });
     expect((await store.readServiceBackups()).CloudflareWARP?.originalStartMode).toBe('Automatic');
   });
+
+  it('deduplicates repeated targetIds, marks guard-blocked root as error, and serializes concurrent history writes (I8, I9, C5)', async () => {
+    // I9: Duplicate targetIds must not multiply dry-run freedBytes
+    const dedup = await executeCleanup(
+      { targetIds: ['npm-cache', 'npm-cache'], dryRun: true },
+      env,
+      { getFreeDiskBytes: async () => 100_000 }
+    );
+    expect(dedup.totalFreedBytes).toBe(6144);
+    expect(dedup.outcomes.length).toBe(1);
+
+    // I9: Guard-blocked root with 0 deleted files must report status 'error', not 'cleaned'
+    const npmRoot = path.join(env.localAppData, 'npm-cache');
+    const blocked = await executeCleanup(
+      { targetIds: ['npm-cache'], dryRun: false },
+      env,
+      {
+        getFreeDiskBytes: async () => 100_000,
+        checkReparsePoint: (p) => p.toLowerCase() === npmRoot.toLowerCase(),
+      }
+    );
+    expect(blocked.outcomes[0]?.status).toBe('error');
+
+    // C5: Missing pnpm must report skipped-empty, not cleaned
+    const pnpmRes = await executeCleanup(
+      { targetIds: ['pnpm-store-prune'], dryRun: false },
+      env,
+      {
+        getFreeDiskBytes: async () => 100_000,
+        prunePnpmStore: async () => ({ status: 'skipped-empty', note: 'pnpm tidak terpasang' }),
+      }
+    );
+    expect(pnpmRes.outcomes[0]?.status).toBe('skipped-empty');
+
+    // I8: Concurrent historyStore writes must never lose entries or collide
+    const dataDir = path.join(tmpRoot, '.data-concurrent');
+    const store = createHistoryStore(dataDir);
+    await Promise.all(
+      Array.from({ length: 8 }, (_, idx) =>
+        store.appendHistory({
+          id: `run-${idx}`,
+          timestamp: '2026-12-29T14:00:00Z',
+          dryRun: true,
+          totalFreedBytes: 100 * idx,
+          totalDeletedFiles: idx,
+          totalSkippedFiles: 0,
+          freeBeforeBytes: 1000,
+          freeAfterBytes: 1000,
+          targetIds: ['npm-cache'],
+        })
+      )
+    );
+    expect((await store.readHistory()).length).toBe(8);
+  });
 });

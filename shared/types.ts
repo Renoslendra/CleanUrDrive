@@ -177,6 +177,8 @@ export interface ActivityLogEntry {
   totalSkippedFiles: number;
   freeBeforeBytes: number;
   freeAfterBytes: number;
+  recycledCount?: number;
+  recycledBytes?: number;
   targetIds: string[];
 }
 

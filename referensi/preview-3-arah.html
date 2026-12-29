@@ -188,6 +188,8 @@
     @media (max-width: 860px) {
       .app-a, .app-b, .app-c { grid-template-columns: 1fr; }
       .app-a .split, .app-c .hero-card { grid-template-columns: 1fr; }
+      .app-b .recessed-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .app-a .telemetry-bar { flex-wrap: wrap; gap: 10px; }
     }
   </style>
 </head>
@@ -197,16 +199,16 @@
       <h1>Clean Ur Drive v2.0 — Papan Referensi 3 Arah Desain</h1>
       <p>Bandingkan langsung karakter, struktur, dan signature move sebelum redesign diterapkan ke aplikasi asli.</p>
     </div>
-    <div class="switcher" role="tablist">
-      <button class="active" onclick="showView('a', this)">A. Obsidian Precision Studio</button>
-      <button onclick="showView('b', this)">B. Braun Tactile Instrument</button>
-      <button onclick="showView('c', this)">C. Spatial Care Studio</button>
+    <div class="switcher" role="tablist" aria-label="Pilih Arah Desain">
+      <button type="button" role="tab" id="tab-a" aria-selected="true" aria-controls="view-a" class="active" onclick="showView('a', this)">A. Obsidian Precision Studio</button>
+      <button type="button" role="tab" id="tab-b" aria-selected="false" aria-controls="view-b" onclick="showView('b', this)">B. Braun Tactile Instrument</button>
+      <button type="button" role="tab" id="tab-c" aria-selected="false" aria-controls="view-c" onclick="showView('c', this)">C. Spatial Care Studio</button>
     </div>
   </header>
 
   <main class="stage">
     <!-- ==================== VIEW A ==================== -->
-    <section id="view-a" class="view active">
+    <section id="view-a" role="tabpanel" aria-labelledby="tab-a" class="view active">
       <div class="meta-strip">
         <div><strong>Arah A — Obsidian Precision Studio</strong> · Terinspirasi <em>Linear + Raycast + DaisyDisk</em> · Signature: <strong>Interactive Storage Ribbon + Split Inspector + Ctrl+K</strong></div>
         <div class="swatches">
@@ -503,9 +505,13 @@
   <script>
     function showView(id, btn) {
       document.querySelectorAll('.view').forEach(el => el.classList.remove('active'));
-      document.querySelectorAll('.switcher button').forEach(el => el.classList.remove('active'));
+      document.querySelectorAll('.switcher button').forEach(el => {
+        el.classList.remove('active');
+        el.setAttribute('aria-selected', 'false');
+      });
       document.getElementById('view-' + id).classList.add('active');
       btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
     }
   </script>
 </body>

@@ -38,7 +38,7 @@ describe('systemMetrics & adminHelper', () => {
     expect(script).toContain('CloudflareWARP');
     expect(script).toContain('StartupType Manual');
     expect(script).toContain('StartupType Automatic');
-    expect(script).toContain('C:\\Windows\\Temp');
+    expect(script.toLowerCase()).toContain('c:\\windows\\temp');
     // Critical #3: admin-cache must guard ReparsePoint and NOT blindly Remove-Item -Recurse -Force
     expect(script).toContain('ReparsePoint');
     expect(script).not.toContain('Remove-Item -Recurse -Force');
@@ -132,6 +132,53 @@ describe('systemMetrics & adminHelper', () => {
     const bat = fs.readFileSync(path.resolve(process.cwd(), 'CleanUrDrive.bat'), 'utf8');
     // Line inside if errorlevel 1 block must not contain raw "(v20+)"
     expect(bat).not.toContain('(v20+)');
+    // M7: Safe UNC handling via pushd and npm check
+    expect(bat.toLowerCase()).toContain('pushd');
+    expect(bat.toLowerCase()).toContain('where npm');
+  });
+
+  it('hardens adminHelper env paths, batch limits, ancestor reparse checks, and PowerShell CLI scripts (C2, C3, C4, I1, I4, I15)', () => {
+    // I1: Respects non-C: WindowsEnvPaths
+    const customEnv = {
+      userProfile: 'D:\\Users\\u',
+      localAppData: 'D:\\Users\\u\\AppData\\Local',
+      appData: 'D:\\Users\\u\\AppData\\Roaming',
+      tempDir: 'D:\\Users\\u\\AppData\\Local\\Temp',
+      systemRoot: 'D:\\Windows',
+      programData: 'D:\\ProgramData',
+      programFiles: 'D:\\Program Files',
+    };
+    const dScript = buildAdminBatchScript(
+      [{ type: 'admin-cache', targetId: 'admin-windows-temp' }],
+      'D:\\Temp\\out.json',
+      {},
+      customEnv
+    );
+    expect(dScript).toContain('D:\\Windows\\Temp');
+    expect(dScript).not.toContain('C:\\Windows\\Temp');
+    // I4: Must inspect ancestor chain for reparse points
+    expect(dScript).toContain('Parent');
+
+    // C3: Must reject excessive batch sizes (> 32 actions)
+    const tooMany = Array.from({ length: 40 }, () => ({
+      type: 'admin-cache' as const,
+      targetId: 'admin-windows-temp',
+    }));
+    expect(() => buildAdminBatchScript(tooMany, 'C:\\temp\\out.json', {})).toThrow(/TOO_MANY_ADMIN_ACTIONS/);
+
+    // C2 & C4 & I1 & I5: apply_admin_optimizations.ps1 hardening
+    const adminPs1 = fs.readFileSync(
+      path.resolve(process.cwd(), 'scripts', 'apply_admin_optimizations.ps1'),
+      'utf8'
+    );
+    expect(adminPs1).not.toContain('Remove-Item -Recurse -Force');
+    expect(adminPs1).toContain('ReparsePoint');
+    expect(adminPs1).toContain('$env:SystemRoot');
+    expect(adminPs1).toContain('-PassThru');
+
+    // I15: monitor-taskmanager.ps1 validates IntervalSeconds range
+    const monPs1 = fs.readFileSync(path.resolve(process.cwd(), 'monitor-taskmanager.ps1'), 'utf8');
+    expect(monPs1).toContain('ValidateRange');
   });
 });
 

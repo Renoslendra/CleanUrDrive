@@ -28,7 +28,8 @@ export function validateHostHeader(hostHeader: string | undefined, expectedPort:
 }
 
 export function validateOriginHeader(originHeader: string | undefined, expectedPort: number): boolean {
-  if (!originHeader) return true;
+  if (originHeader === undefined) return true;
+  if (!originHeader.trim()) return false;
   const normalized = originHeader.trim().toLowerCase();
   const allowed = new Set([
     `http://127.0.0.1:${expectedPort}`,

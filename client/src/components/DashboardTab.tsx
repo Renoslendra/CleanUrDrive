@@ -11,7 +11,7 @@ import {
 import type { Language, ScanSummary, SystemSnapshot } from '../../../shared/types.js';
 import { formatBytes, formatUptime } from '../lib/format.js';
 import { getText } from '../lib/i18n.js';
-import { StorageRibbon } from './StorageRibbon.js';
+import { StorageRibbon, type RibbonSegmentKey } from './StorageRibbon.js';
 
 type SortColumn = 'workingSetMB' | 'commitMB' | 'cpuSeconds' | 'instances';
 
@@ -22,16 +22,17 @@ interface DashboardTabProps {
   cpuHistory: number[];
   ramHistory: number[];
   trimmingRam: boolean;
-  ramToast: string | null;
   onTrimRam: () => void;
   onStartSafeScan: () => void;
+  onSelectRibbonSegment: (seg: RibbonSegmentKey) => void;
 }
 
 function buildPolyline(values: number[], width: number, height: number): string {
   const safe = values.length >= 2 ? values : [values[0] ?? 0, values[0] ?? 0];
   const step = width / (safe.length - 1);
   return safe
-    .map((v, i) => {
+    .map((raw, i) => {
+      const v = Number.isFinite(raw) ? raw : 0;
       const clamped = Math.max(0, Math.min(100, v));
       const x = i * step;
       const y = height - (clamped / 100) * (height - 10) - 5;
@@ -47,9 +48,9 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   cpuHistory,
   ramHistory,
   trimmingRam,
-  ramToast,
   onTrimRam,
   onStartSafeScan,
+  onSelectRibbonSegment,
 }) => {
   const t = getText(lang);
   const [procQuery, setProcQuery] = useState('');
@@ -71,6 +72,8 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
 
   const chartW = 560;
   const chartH = 148;
+  const baselineY = chartH - 5;
+  const hasChartSamples = cpuHistory.length > 0 || ramHistory.length > 0;
   const cpuPath = buildPolyline(cpuHistory, chartW, chartH);
   const ramPath = buildPolyline(ramHistory, chartW, chartH);
 
@@ -79,10 +82,22 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
     score === null
       ? null
       : score >= 80
-        ? { color: 'var(--tier-safe)', bg: 'var(--tier-safe-soft)', text: `${score}/100 · ${t.healthGood}` }
+        ? {
+            color: 'var(--tier-safe)',
+            bg: 'var(--tier-safe-soft)',
+            text: `${score}/100 · ${t.healthGood}`,
+          }
         : score >= 60
-          ? { color: 'var(--tier-review)', bg: 'var(--tier-review-soft)', text: `${score}/100 · ${t.healthWarn}` }
-          : { color: 'var(--tier-locked)', bg: 'var(--tier-locked-soft)', text: `${score}/100 · ${t.healthCrit}` };
+          ? {
+              color: 'var(--tier-review)',
+              bg: 'var(--tier-review-soft)',
+              text: `${score}/100 · ${t.healthWarn}`,
+            }
+          : {
+              color: 'var(--tier-locked)',
+              bg: 'var(--tier-locked-soft)',
+              text: `${score}/100 · ${t.healthCrit}`,
+            };
 
   return (
     <div className="space-y-4 cud-animate-in">
@@ -108,31 +123,17 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           onClick={onStartSafeScan}
           className="cud-cta inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
         >
-          <Sparkles className="w-3.5 h-3.5" />
+          <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
           <span>{t.scanSafeCta}</span>
         </button>
       </div>
 
-      {ramToast && (
-        <div
-          className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-medium"
-          style={{
-            background: 'var(--tier-safe-soft)',
-            border: '1px solid var(--tier-safe)',
-            color: 'var(--tier-safe)',
-          }}
-        >
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{ramToast}</span>
-        </div>
-      )}
-
-      {/* Storage Ribbon directly integrated */}
+      {/* Storage Ribbon directly integrated — clicking a segment jumps to Cleaner WITH that segment filter active */}
       <StorageRibbon
         lang={lang}
         drive={primaryDrive}
         scanSummary={scanSummary}
-        onSelectSegment={() => onStartSafeScan()}
+        onSelectSegment={(seg) => onSelectRibbonSegment(seg)}
       />
 
       {/* Unified Dual-Axis Telemetry Chart + System Specs Panel */}
@@ -142,12 +143,18 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <h2 className="text-sm font-semibold">{t.telemetryTitle}</h2>
             <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-0.5 rounded-full bg-[#34d399]" />
+                <span
+                  className="w-2.5 h-0.5 rounded-full"
+                  style={{ background: 'var(--tier-safe)' }}
+                />
                 <span className="text-[var(--ink-muted)]">{t.cpuLabel}</span>
                 <strong>{metrics ? `${metrics.cpuLoadPct.toFixed(0)}%` : '—'}</strong>
               </span>
               <span className="inline-flex items-center gap-1.5">
-                <span className="w-2.5 h-0.5 rounded-full bg-[#60a5fa]" />
+                <span
+                  className="w-2.5 h-0.5 rounded-full"
+                  style={{ background: 'var(--series-ram)' }}
+                />
                 <span className="text-[var(--ink-muted)]">{t.ramLabel}</span>
                 <strong>{metrics ? `${metrics.ramUsedPct.toFixed(1)}%` : '—'}</strong>
               </span>
@@ -158,60 +165,73 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             className="rounded-lg p-3"
             style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-hairline)' }}
           >
-            <svg viewBox={`0 0 ${chartW} ${chartH}`} className="w-full h-36 overflow-visible">
-              {[25, 50, 75].map((pct) => {
-                const y = chartH - (pct / 100) * (chartH - 10) - 5;
-                return (
-                  <g key={pct}>
-                    <line
-                      x1="0"
-                      y1={y}
-                      x2={chartW}
-                      y2={y}
-                      stroke="currentColor"
-                      className="text-slate-500/15"
-                      strokeDasharray="3 4"
-                    />
-                    <text
-                      x="2"
-                      y={y - 3}
-                      fontSize="9"
-                      fill="currentColor"
-                      className="text-[var(--ink-muted)] font-mono"
-                    >
-                      {pct}%
-                    </text>
-                  </g>
-                );
-              })}
-              <path
-                d={`${ramPath} L ${chartW} ${chartH} L 0 ${chartH} Z`}
-                fill="rgba(96, 165, 250, 0.1)"
-              />
-              <path
-                d={ramPath}
-                fill="none"
-                stroke="#60a5fa"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-              <path
-                d={cpuPath}
-                fill="none"
-                stroke="#34d399"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
+            {!hasChartSamples ? (
+              <div className="h-36 flex items-center justify-center text-xs font-mono text-[var(--ink-muted)]">
+                {t.telemetryWaiting}
+              </div>
+            ) : (
+              <svg
+                viewBox={`0 0 ${chartW} ${chartH}`}
+                role="img"
+                aria-label={t.telemetryChartAria}
+                className="w-full h-36 overflow-visible"
+              >
+                {[25, 50, 75].map((pct) => {
+                  const y = chartH - (pct / 100) * (chartH - 10) - 5;
+                  return (
+                    <g key={pct}>
+                      <line
+                        x1="0"
+                        y1={y}
+                        x2={chartW}
+                        y2={y}
+                        stroke="currentColor"
+                        className="text-slate-500/20"
+                        strokeDasharray="3 4"
+                      />
+                      <text
+                        x="2"
+                        y={y - 3}
+                        fontSize="9"
+                        fill="currentColor"
+                        className="text-[var(--ink-muted)] font-mono"
+                      >
+                        {pct}%
+                      </text>
+                    </g>
+                  );
+                })}
+                <path
+                  d={`${ramPath} L ${chartW} ${baselineY} L 0 ${baselineY} Z`}
+                  style={{ fill: 'var(--series-ram-fill)' }}
+                />
+                <path
+                  d={ramPath}
+                  fill="none"
+                  style={{ stroke: 'var(--series-ram)' }}
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d={cpuPath}
+                  fill="none"
+                  style={{ stroke: 'var(--tier-safe)' }}
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            )}
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1 text-xs">
             <div>
               <div className="text-[11px] text-[var(--ink-muted)]">{t.ramLabel}</div>
               <div className="font-mono tabular-nums font-semibold mt-0.5">
-                {metrics ? `${formatBytes(metrics.ramUsedBytes)} / ${formatBytes(metrics.ramTotalBytes)}` : '—'}
+                {metrics
+                  ? `${formatBytes(metrics.ramUsedBytes)} / ${formatBytes(metrics.ramTotalBytes)}`
+                  : '—'}
               </div>
             </div>
             <div>
@@ -223,7 +243,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
             <div>
               <div className="text-[11px] text-[var(--ink-muted)]">{t.pagefileLabel}</div>
               <div className="font-mono tabular-nums font-semibold mt-0.5">
-                {metrics ? `${(metrics.pagefileAllocatedMB / 1024).toFixed(1)} GB` : '—'}
+                {metrics ? formatBytes(metrics.pagefileAllocatedMB * 1024 * 1024) : '—'}
               </div>
             </div>
             <div>
@@ -258,7 +278,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     }}
                   >
                     <div className="flex items-start gap-2">
-                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
                       <span>{lang === 'id' ? alert.messageId : alert.messageEn}</span>
                     </div>
                     {alert.code === 'HIGH_RAM' && (
@@ -268,7 +288,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                         disabled={trimmingRam}
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[var(--bg-surface)] text-[var(--ink-primary)] text-[11px] font-semibold cursor-pointer"
                       >
-                        <Zap className="w-3 h-3" />
+                        <Zap className="w-3 h-3" aria-hidden="true" />
                         <span>{t.trimRamCta}</span>
                       </button>
                     )}
@@ -280,7 +300,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                 className="flex items-center gap-2 p-3 rounded-lg text-xs"
                 style={{ background: 'var(--tier-safe-soft)', color: 'var(--tier-safe)' }}
               >
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{t.allHealthy}</span>
               </div>
             )}
@@ -289,7 +309,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           {/* All Drives Breakdown */}
           <div className="cud-panel rounded-xl p-4 space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold">
-              <HardDrive className="w-4 h-4 text-[var(--ink-muted)]" />
+              <HardDrive className="w-4 h-4 text-[var(--ink-muted)]" aria-hidden="true" />
               <span>{t.storageTitle}</span>
             </div>
             {metrics && metrics.drives.length > 0 ? (
@@ -313,7 +333,7 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                             d.usedPct >= 85
                               ? 'var(--tier-locked)'
                               : d.usedPct >= 75
-                                ? 'var(--tier-review)'
+                                ? 'var(--series-review)'
                                 : 'var(--tier-safe)',
                         }}
                       />
@@ -325,7 +345,10 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
               <p className="text-xs text-[var(--ink-muted)]">{t.noDrives}</p>
             )}
             {metrics && (
-              <div className="pt-2 border-t text-[11px] text-[var(--ink-muted)] truncate" title={metrics.cpuName}>
+              <div
+                className="pt-2 border-t text-[11px] text-[var(--ink-muted)] truncate"
+                title={metrics.cpuName}
+              >
                 {metrics.cpuName}
               </div>
             )}
@@ -339,17 +362,15 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold">{t.topProcessesTitle}</h2>
             <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--tier-safe)]">
-              LIVE
+              {t.liveBadge}
             </span>
           </div>
 
-          <div
-            className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg w-full sm:w-60"
-            style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-hairline)' }}
-          >
-            <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
+          <div className="cud-input-wrap flex items-center gap-2 px-2.5 py-1.5 rounded-lg w-full sm:w-60">
+            <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" aria-hidden="true" />
             <input
               type="text"
+              aria-label={t.filterProcessesAria}
               value={procQuery}
               onChange={(e) => setProcQuery(e.target.value)}
               placeholder={t.filterProcessesPlaceholder}
@@ -371,7 +392,11 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                     ['cpuSeconds', t.colCpu],
                   ] as Array<[SortColumn, string]>
                 ).map(([col, label]) => (
-                  <th key={col} className="py-2.5 px-4 font-medium text-right">
+                  <th
+                    key={col}
+                    aria-sort={sortBy === col ? 'descending' : 'none'}
+                    className="py-2.5 px-4 font-medium text-right"
+                  >
                     <button
                       type="button"
                       onClick={() => setSortBy(col)}
@@ -380,63 +405,78 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
                       }`}
                     >
                       <span>{label}</span>
-                      <ArrowUpDown className="w-3 h-3" />
+                      <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
                     </button>
                   </th>
                 ))}
               </tr>
             </thead>
             <tbody className="divide-y">
-              {filteredProcesses.map((proc) => {
-                const heavy = proc.workingSetMB >= 500;
-                const barWidth = Math.max(3, (proc.workingSetMB / maxProcRam) * 100);
-                return (
-                  <tr
-                    key={proc.name}
-                    className="hover:bg-[var(--bg-elevated)]/70 transition-colors"
-                  >
-                    <td className="py-2.5 px-4">
-                      <div className="flex items-center gap-2.5">
-                        <span
-                          className="w-1.5 h-1.5 rounded-full shrink-0"
-                          style={{
-                            background: heavy ? 'var(--tier-review)' : 'var(--series-ram)',
-                          }}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="font-medium text-[var(--ink-primary)] truncate">
-                            {proc.name}
-                          </div>
-                          <div className="h-0.5 mt-1 w-28 rounded-full bg-[var(--bg-inset)] overflow-hidden">
-                            <div
-                              className="h-full rounded-full"
-                              style={{
-                                width: `${barWidth}%`,
-                                background: heavy ? 'var(--tier-review)' : 'var(--series-ram)',
-                              }}
-                            />
+              {!metrics ? (
+                <tr>
+                  <td colSpan={5} className="py-6 px-4 text-center text-xs text-[var(--ink-muted)]">
+                    {t.processesLoading}
+                  </td>
+                </tr>
+              ) : filteredProcesses.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-6 px-4 text-center text-xs text-[var(--ink-muted)]">
+                    {t.processesEmpty}
+                  </td>
+                </tr>
+              ) : (
+                filteredProcesses.map((proc) => {
+                  const heavy = proc.workingSetMB >= 500;
+                  const barWidth = Math.max(3, (proc.workingSetMB / maxProcRam) * 100);
+                  return (
+                    <tr
+                      key={proc.name}
+                      className="hover:bg-[var(--bg-elevated)]/70 transition-colors"
+                    >
+                      <td className="py-2.5 px-4">
+                        <div className="flex items-center gap-2.5">
+                          <span
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            aria-hidden="true"
+                            style={{
+                              background: heavy ? 'var(--series-review)' : 'var(--series-ram)',
+                            }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="font-medium text-[var(--ink-primary)] truncate">
+                              {proc.name}
+                            </div>
+                            <div className="h-0.5 mt-1 w-28 rounded-full bg-[var(--bg-inset)] overflow-hidden">
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${barWidth}%`,
+                                  background: heavy ? 'var(--series-review)' : 'var(--series-ram)',
+                                }}
+                              />
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
-                      {proc.instances}
-                    </td>
-                    <td
-                      className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold"
-                      style={{ color: heavy ? 'var(--tier-review)' : 'var(--ink-primary)' }}
-                    >
-                      {proc.workingSetMB.toFixed(1)} MB
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
-                      {proc.commitMB.toFixed(1)} MB
-                    </td>
-                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--ink-muted)]">
-                      {proc.cpuSeconds.toFixed(1)}
-                    </td>
-                  </tr>
-                );
-              })}
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
+                        {proc.instances}
+                      </td>
+                      <td
+                        className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold"
+                        style={{ color: heavy ? 'var(--tier-review)' : 'var(--ink-primary)' }}
+                      >
+                        {proc.workingSetMB.toFixed(1)} MB
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
+                        {proc.commitMB.toFixed(1)} MB
+                      </td>
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--ink-muted)]">
+                        {proc.cpuSeconds.toFixed(1)}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
             </tbody>
           </table>
         </div>

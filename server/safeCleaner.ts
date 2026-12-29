@@ -22,20 +22,14 @@ import { buildTargetCatalog } from './targetRegistry.js';
 import { getWindowsRecycleBinStats } from './diskScanner.js';
 
 const execFileAsync = promisify(execFile);
+const realpathNativeAsync = promisify(fs.realpath.native);
 
-export async function getSystemFreeDiskBytes(): Promise<number> {
+export async function getSystemFreeDiskBytes(env?: WindowsEnvPaths): Promise<number> {
+  const probePath = env?.systemRoot || process.env.SystemRoot || 'C:\\';
   try {
-    const { stdout } = await execFileAsync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        "(Get-CimInstance Win32_LogicalDisk -Filter \"DeviceID='C:'\").FreeSpace",
-      ],
-      { timeout: 6000 }
-    );
-    return Number(stdout.trim()) || 0;
+    const stats = await fs.promises.statfs(probePath);
+    const avail = Number(stats.bavail) * Number(stats.bsize);
+    return Number.isFinite(avail) && avail >= 0 ? avail : 0;
   } catch {
     return 0;
   }
@@ -43,11 +37,11 @@ export async function getSystemFreeDiskBytes(): Promise<number> {
 
 export async function defaultSendToRecycleBin(filePath: string): Promise<void> {
   const ps = [
+    "$ErrorActionPreference = 'Stop';",
     "Add-Type -AssemblyName Microsoft.VisualBasic;",
     "$p = $env:CUD_RECYCLE_PATH;",
-    "if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) {",
-    "  [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')",
-    "}",
+    "if (-not $p -or -not (Test-Path -LiteralPath $p -PathType Leaf)) { throw 'FILE_NOT_FOUND' }",
+    "[Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($p, 'OnlyErrorDialogs', 'SendToRecycleBin')",
   ].join(' ');
   await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], {
     env: { ...process.env, CUD_RECYCLE_PATH: filePath },
@@ -58,20 +52,34 @@ export async function defaultSendToRecycleBin(filePath: string): Promise<void> {
 export async function defaultEmptyRecycleBin(): Promise<void> {
   await execFileAsync(
     'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', 'Clear-RecycleBin -Force -ErrorAction SilentlyContinue'],
+    ['-NoProfile', '-NonInteractive', '-Command', 'Clear-RecycleBin -Force -ErrorAction Stop'],
     { timeout: 20000 }
   );
 }
 
-export async function defaultPrunePnpmStore(): Promise<string> {
+export interface PnpmPruneResult {
+  status: 'cleaned' | 'skipped-empty' | 'error';
+  note: string;
+}
+
+export async function defaultPrunePnpmStore(): Promise<PnpmPruneResult> {
   try {
-    const { stdout } = await execFileAsync('pnpm.cmd', ['store', 'prune'], { timeout: 60000 });
-    return stdout.trim() || 'pnpm store pruned';
-  } catch (err: any) {
-    if (err?.code === 'ENOENT') {
-      return 'pnpm tidak terpasang (dilewati)';
-    }
-    return 'pnpm store prune dilewati';
+    // Check if pnpm is installed first via where.exe
+    await execFileAsync('where.exe', ['pnpm.cmd'], { timeout: 5000 });
+  } catch {
+    return { status: 'skipped-empty', note: 'pnpm tidak terpasang (dilewati)' };
+  }
+
+  try {
+    // Invoke cmd.exe with hardcoded literal args to avoid Node 24 CVE-2024-27980 spawn EINVAL on .cmd
+    const { stdout } = await execFileAsync(
+      'cmd.exe',
+      ['/d', '/s', '/c', 'pnpm.cmd', 'store', 'prune'],
+      { timeout: 60000 }
+    );
+    return { status: 'cleaned', note: stdout.trim() || 'pnpm store pruned' };
+  } catch {
+    return { status: 'error', note: 'Gagal menjalankan pnpm store prune' };
   }
 }
 
@@ -79,7 +87,7 @@ export interface CleanDeps {
   catalog?: DiskTargetDescriptor[];
   sendToRecycleBin?: (filePath: string) => Promise<void>;
   emptyRecycleBin?: () => Promise<void>;
-  prunePnpmStore?: () => Promise<string>;
+  prunePnpmStore?: () => Promise<PnpmPruneResult | string>;
   getFreeDiskBytes?: () => Promise<number>;
   deleteFile?: (filePath: string) => Promise<void>;
   getRecycleBinStats?: () => Promise<{ bytes: number; fileCount: number }>;
@@ -94,8 +102,14 @@ async function isAsyncReparsePoint(
   try {
     const st = await fs.promises.lstat(targetPath);
     if (st.isSymbolicLink()) return true;
-    const real = await fs.promises.realpath(targetPath);
-    return normalizeWinPath(real) !== normalizeWinPath(targetPath);
+    const realTarget = await realpathNativeAsync(targetPath);
+    const parent = path.win32.dirname(targetPath);
+    const base = path.win32.basename(targetPath);
+    if (parent && parent !== targetPath && !base.includes('~')) {
+      const realParent = await realpathNativeAsync(parent);
+      return normalizeWinPath(realTarget) !== normalizeWinPath(path.win32.join(realParent, base));
+    }
+    return normalizeWinPath(realTarget) !== normalizeWinPath(targetPath);
   } catch (err: any) {
     if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return false;
     return true;
@@ -221,8 +235,11 @@ export async function executeCleanup(
   const catalog = deps.catalog ?? buildTargetCatalog(env);
   const catalogMap = new Map(catalog.map((item) => [item.id, item]));
 
+  // Deduplicate targetIds upfront so duplicate IDs can never multiply counts or re-run commands
+  const uniqueTargetIds = Array.from(new Set(req.targetIds));
+
   // Upfront validation of ALL targetIds BEFORE deleting anything
-  for (const id of req.targetIds) {
+  for (const id of uniqueTargetIds) {
     if (!catalogMap.has(id)) {
       throw new Error(`UNKNOWN_TARGET: ${id}`);
     }
@@ -231,7 +248,7 @@ export async function executeCleanup(
   // Important #5: Upfront validation of ALL downloadFiles BEFORE deleting any target
   const downloadsDir = path.join(env.userProfile, 'Downloads');
   const validatedDownloadPaths: Array<{ name: string; fullPath: string }> = [];
-  if (req.targetIds.includes('downloads-installers')) {
+  if (uniqueTargetIds.includes('downloads-installers')) {
     const requestedFiles = Array.from(new Set(req.downloadFiles ?? []));
     for (const fileName of requestedFiles) {
       const verifiedPath = validateDownloadsInstallerName(fileName, downloadsDir, env);
@@ -239,7 +256,7 @@ export async function executeCleanup(
     }
   }
 
-  const getFreeDisk = deps.getFreeDiskBytes ?? getSystemFreeDiskBytes;
+  const getFreeDisk = deps.getFreeDiskBytes ?? (() => getSystemFreeDiskBytes(env));
   const deleteFileFn = deps.deleteFile ?? (async (p: string) => fs.promises.unlink(p));
   const sendToRecycleBin = deps.sendToRecycleBin ?? defaultSendToRecycleBin;
   const emptyRecycleBin = deps.emptyRecycleBin ?? defaultEmptyRecycleBin;
@@ -253,7 +270,7 @@ export async function executeCleanup(
   let recycledCount = 0;
   let recycledBytes = 0;
 
-  for (const id of req.targetIds) {
+  for (const id of uniqueTargetIds) {
     const target = catalogMap.get(id)!;
 
     if (target.requiresAdmin) {
@@ -266,7 +283,7 @@ export async function executeCleanup(
         freedBytes: 0,
         deletedFiles: 0,
         skippedFiles: 0,
-        note: 'Memerlukan elevasi Administrator (UAC) — gunakan tombol Terapkan Perubahan Admin.',
+        note: 'Memerlukan elevasi Administrator (UAC) — gunakan tombol Terapkan via UAC.',
       });
       continue;
     }
@@ -277,18 +294,26 @@ export async function executeCleanup(
       let skipped = 0;
 
       for (const item of validatedDownloadPaths) {
-        if (!fs.existsSync(item.fullPath)) {
+        let size = 0;
+        try {
+          const st = await fs.promises.lstat(item.fullPath);
+          if (st.isSymbolicLink() || !st.isFile()) {
+            skipped += 1;
+            continue;
+          }
+          size = st.size;
+        } catch {
           skipped += 1;
           continue;
         }
-        const st = await fs.promises.lstat(item.fullPath);
+
         if (req.dryRun) {
-          movedBytes += st.size;
+          movedBytes += size;
           deleted += 1;
         } else {
           try {
             await sendToRecycleBin(item.fullPath);
-            movedBytes += st.size;
+            movedBytes += size;
             deleted += 1;
             recycledCount += 1;
           } catch {
@@ -333,7 +358,23 @@ export async function executeCleanup(
         continue;
       }
       if (!req.dryRun) {
-        await emptyRecycleBin();
+        try {
+          await emptyRecycleBin();
+        } catch {
+          outcomes.push({
+            targetId: target.id,
+            labelId: target.labelId,
+            labelEn: target.labelEn,
+            deleteMode: target.deleteMode,
+            status: 'error',
+            freedBytes: 0,
+            deletedFiles: 0,
+            skippedFiles: stats.fileCount,
+            note: 'Gagal mengosongkan Recycle Bin (sebagian item mungkin terkunci).',
+          });
+          totalSkippedFiles += stats.fileCount;
+          continue;
+        }
       }
       totalFreedBytes += stats.bytes;
       totalDeletedFiles += stats.fileCount;
@@ -351,18 +392,34 @@ export async function executeCleanup(
     }
 
     if (target.deleteMode === 'command' && target.id === 'pnpm-store-prune') {
-      const note = req.dryRun ? 'Simulasi: akan menjalankan pnpm store prune' : await prunePnpmStore();
-      outcomes.push({
-        targetId: target.id,
-        labelId: target.labelId,
-        labelEn: target.labelEn,
-        deleteMode: target.deleteMode,
-        status: req.dryRun ? 'simulated' : 'cleaned',
-        freedBytes: 0,
-        deletedFiles: 0,
-        skippedFiles: 0,
-        note,
-      });
+      if (req.dryRun) {
+        outcomes.push({
+          targetId: target.id,
+          labelId: target.labelId,
+          labelEn: target.labelEn,
+          deleteMode: target.deleteMode,
+          status: 'simulated',
+          freedBytes: 0,
+          deletedFiles: 0,
+          skippedFiles: 0,
+          note: 'Simulasi: akan menjalankan pnpm store prune',
+        });
+      } else {
+        const rawRes = await prunePnpmStore();
+        const parsed: PnpmPruneResult =
+          typeof rawRes === 'string' ? { status: 'cleaned', note: rawRes } : rawRes;
+        outcomes.push({
+          targetId: target.id,
+          labelId: target.labelId,
+          labelEn: target.labelEn,
+          deleteMode: target.deleteMode,
+          status: parsed.status,
+          freedBytes: 0,
+          deletedFiles: 0,
+          skippedFiles: 0,
+          note: parsed.note,
+        });
+      }
       continue;
     }
 
@@ -390,17 +447,21 @@ export async function executeCleanup(
     totalDeletedFiles += targetDeleted;
     totalSkippedFiles += targetSkipped;
 
+    const status: CleanTargetOutcome['status'] =
+      guardSkippedAny && targetDeleted === 0
+        ? 'error'
+        : targetDeleted === 0 && targetSkipped === 0
+          ? 'skipped-empty'
+          : req.dryRun
+            ? 'simulated'
+            : 'cleaned';
+
     outcomes.push({
       targetId: target.id,
       labelId: target.labelId,
       labelEn: target.labelEn,
       deleteMode: target.deleteMode,
-      status:
-        targetDeleted === 0 && targetSkipped === 0
-          ? 'skipped-empty'
-          : req.dryRun
-            ? 'simulated'
-            : 'cleaned',
+      status,
       freedBytes: targetFreed,
       deletedFiles: targetDeleted,
       skippedFiles: targetSkipped,

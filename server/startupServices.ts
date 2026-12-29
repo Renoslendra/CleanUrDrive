@@ -165,13 +165,16 @@ export const SAFE_STARTUP_NAME_REGEX = /^[a-zA-Z0-9 ._()-]{1,120}$/;
 
 const LIST_STARTUP_PS = `
 $ErrorActionPreference = 'SilentlyContinue'
+$providerMeta = @('PSPath','PSParentPath','PSChildName','PSDrive','PSProvider')
 function Get-ApprovedState($path, $name) {
-  if (-not (Test-Path $path)) { return $true }
-  $item = Get-ItemProperty -Path $path -Name $name -ErrorAction SilentlyContinue
+  if (-not (Test-Path -LiteralPath $path)) { return $true }
+  $item = Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue
   if ($null -eq $item) { return $true }
-  $bytes = $item.$name
+  $prop = $item.PSObject.Properties[$name]
+  if ($null -eq $prop) { return $true }
+  $bytes = $prop.Value
   if ($bytes -is [byte[]] -and $bytes.Length -ge 1) {
-    return ($bytes[0] -eq 2 -or $bytes[0] -eq 6)
+    return (($bytes[0] -band 1) -eq 0)
   }
   return $true
 }
@@ -182,9 +185,9 @@ $defs = @(
 )
 $out = @()
 foreach ($d in $defs) {
-  if (Test-Path $d.run) {
-    $props = Get-ItemProperty -Path $d.run
-    foreach ($p in ($props.PSObject.Properties | Where-Object { $_.Name -notmatch '^PS' })) {
+  if (Test-Path -LiteralPath $d.run) {
+    $props = Get-ItemProperty -LiteralPath $d.run
+    foreach ($p in ($props.PSObject.Properties | Where-Object { $providerMeta -notcontains $_.Name })) {
       $enabled = Get-ApprovedState $d.app $p.Name
       $out += [PSCustomObject]@{
         id = "$($d.scope):$($p.Name)"
@@ -220,12 +223,13 @@ export async function toggleHkcuStartup(name: string, enabled: boolean): Promise
     "$en = $env:CUD_STARTUP_ENABLED -eq '1';",
     "$runPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run';",
     "$appPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run';",
-    "$exists = Get-ItemProperty -Path $runPath -Name $n -ErrorAction SilentlyContinue;",
-    "if ($null -eq $exists) { throw 'STARTUP_NOT_FOUND' }",
-    "if (-not (Test-Path $appPath)) { New-Item -Path $appPath -Force | Out-Null }",
+    "$runItem = Get-ItemProperty -LiteralPath $runPath -ErrorAction SilentlyContinue;",
+    "$runProp = if ($null -ne $runItem) { $runItem.PSObject.Properties[$n] } else { $null };",
+    "if ($null -eq $runProp) { throw 'STARTUP_NOT_FOUND' }",
+    "if (-not (Test-Path -LiteralPath $appPath)) { New-Item -Path $appPath -Force | Out-Null }",
     "$b = if ($en) { [byte[]](2,0,0,0,0,0,0,0,0,0,0,0) } else { [byte[]](3,0,0,0,0,0,0,0,0,0,0,0) };",
-    "Set-ItemProperty -Path $appPath -Name $n -Value $b -Type Binary;",
-    "@{ id = \"HKCU:$n\"; name = $n; command = \"$($exists.$n)\"; scope = 'HKCU'; enabled = $en; requiresAdmin = $false } | ConvertTo-Json -Compress",
+    "Set-ItemProperty -LiteralPath $appPath -Name $n -Value $b -Type Binary;",
+    "@{ id = \"HKCU:$n\"; name = $n; command = \"$($runProp.Value)\"; scope = 'HKCU'; enabled = $en; requiresAdmin = $false } | ConvertTo-Json -Compress",
   ].join(' ');
 
   const { stdout } = await execFileAsync(

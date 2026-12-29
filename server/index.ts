@@ -17,11 +17,20 @@ function resolveProjectRoot(): string {
 }
 
 function findDesktopAppBrowser(): string | null {
+  const pf = process.env.ProgramFiles || 'C:\\Program Files';
+  const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+  const localAppData = process.env.LOCALAPPDATA;
   const candidates = [
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    ...(localAppData
+      ? [
+          path.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        ]
+      : []),
   ];
   for (const exe of candidates) {
     if (fs.existsSync(exe)) return exe;
@@ -36,22 +45,37 @@ function openAppWindow(url: string): void {
       detached: true,
       stdio: 'ignore',
     });
+    child.on('error', () => {
+      // Non-fatal: user can open the printed localhost URL manually
+    });
     child.unref();
     return;
   }
 
-  const fallback = spawn('cmd.exe', ['/c', 'start', '""', url], {
+  const fallback = spawn('rundll32.exe', ['url.dll,FileProtocolHandler', url], {
     detached: true,
     stdio: 'ignore',
   });
+  fallback.on('error', () => {
+    // Non-fatal fallback error
+  });
   fallback.unref();
+}
+
+function parsePort(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0 || n > 65535) {
+    throw new Error(`Invalid PORT environment variable: ${raw}`);
+  }
+  return n;
 }
 
 async function main() {
   const rootDir = resolveProjectRoot();
   const staticDir = path.join(rootDir, 'dist', 'client');
   const dataDir = path.join(rootDir, '.data');
-  const preferredPort = Number(process.env.PORT || 3847);
+  const preferredPort = parsePort(process.env.PORT, 3847);
   const shouldOpen = process.argv.includes('--open');
 
   const app = createServerApp({
@@ -61,7 +85,7 @@ async function main() {
 
   const started = await app.start(preferredPort);
   console.log('================================================================');
-  console.log('  Clean Ur Drive GUI — Server Lokal Aktif (100% Offline)');
+  console.log('  Clean Ur Drive v2.0 — Server Lokal Aktif (100% Offline)');
   console.log(`  Alamat : http://127.0.0.1:${started.port}`);
   console.log(`  URL    : ${started.url}`);
   console.log('  Tutup jendela terminal ini atau tekan Ctrl+C untuk berhenti.');
@@ -71,7 +95,12 @@ async function main() {
     openAppWindow(started.url);
   }
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    const forceTimer = setTimeout(() => process.exit(1), 5000);
+    forceTimer.unref();
     await app.close();
     process.exit(0);
   };
@@ -79,4 +108,7 @@ async function main() {
   process.on('SIGTERM', () => void shutdown());
 }
 
-void main();
+main().catch((err) => {
+  console.error('[Clean Ur Drive] Fatal startup error:', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

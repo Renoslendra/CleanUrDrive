@@ -7,13 +7,19 @@ export function formatBytes(bytes: number): string {
 }
 
 export function formatUptime(seconds: number, lang: 'id' | 'en'): string {
-  const days = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const mins = Math.floor((seconds % 3600) / 60);
+  const safeSeconds = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
+  const days = Math.floor(safeSeconds / 86400);
+  const hours = Math.floor((safeSeconds % 86400) / 3600);
+  const mins = Math.floor((safeSeconds % 3600) / 60);
   if (lang === 'id') {
     return days > 0 ? `${days}h ${hours}j ${mins}m` : `${hours}j ${mins}m`;
   }
   return days > 0 ? `${days}d ${hours}h ${mins}m` : `${hours}h ${mins}m`;
+}
+
+export function formatNumber(value: number, lang: 'id' | 'en'): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return safe.toLocaleString(lang === 'id' ? 'id-ID' : 'en-US');
 }
 
 export function formatDateTime(iso: string, lang: 'id' | 'en'): string {

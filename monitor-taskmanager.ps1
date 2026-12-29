@@ -2,15 +2,17 @@
 .SYNOPSIS
     Clean Ur Drive - Monitor Performa Task Manager Otomatis (CPU, RAM, Pagefile, Disk, Top Proses).
 .EXAMPLE
-    .\monitor-taskmanager.ps1 -Once
+    powershell -ExecutionPolicy Bypass -File .\monitor-taskmanager.ps1 -Once
     Menampilkan satu laporan snapshot lengkap performa sistem saat ini.
 .EXAMPLE
-    .\monitor-taskmanager.ps1
+    powershell -ExecutionPolicy Bypass -File .\monitor-taskmanager.ps1
     Menjalankan pemantauan otomatis live setiap 3 detik (tekan Ctrl+C untuk berhenti).
 #>
 param(
     [switch]$Once,
+    [ValidateRange(1, 3600)]
     [int]$IntervalSeconds = 3,
+    [ValidateRange(1, 100)]
     [int]$TopProcesses = 12
 )
 
@@ -18,6 +20,7 @@ $ErrorActionPreference = 'SilentlyContinue'
 
 function Show-Bar {
     param([double]$Percent, [int]$Width = 24)
+    if ([double]::IsNaN($Percent) -or [double]::IsInfinity($Percent)) { $Percent = 0 }
     $clamped = [math]::Max(0, [math]::Min(100, $Percent))
     $filled = [math]::Round(($clamped / 100) * $Width)
     $empty = $Width - $filled
@@ -42,16 +45,20 @@ function Render-Dashboard {
         return
     }
 
-    $totRamGB = [math]::Round($os.TotalVisibleMemorySize / 1MB, 2)
-    $freeRamGB = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
-    $usedRamGB = [math]::Round($totRamGB - $freeRamGB, 2)
-    $ramPct = if ($totRamGB -gt 0) { [math]::Round(($usedRamGB / $totRamGB) * 100, 1) } else { 0 }
+    $totRamKB = [double]$os.TotalVisibleMemorySize
+    $freeRamKB = [double]$os.FreePhysicalMemory
+    $usedRamKB = [math]::Max(0, $totRamKB - $freeRamKB)
+    $totRamGB = [math]::Round($totRamKB / 1MB, 2)
+    $freeRamGB = [math]::Round($freeRamKB / 1MB, 2)
+    $usedRamGB = [math]::Round($usedRamKB / 1MB, 2)
+    $ramPct = if ($totRamKB -gt 0) { [math]::Round(($usedRamKB / $totRamKB) * 100, 1) } else { 0 }
 
     $totVirtGB = [math]::Round($os.TotalVirtualMemorySize / 1MB, 2)
     $freeVirtGB = [math]::Round($os.FreeVirtualMemory / 1MB, 2)
     $usedVirtGB = [math]::Round($totVirtGB - $freeVirtGB, 2)
-    $cpuLoad = if ($null -ne $cpu.LoadPercentage) { [double]$cpu.LoadPercentage } else { 0 }
-    $uptime = (Get-Date) - $os.LastBootUpTime
+    $cpuLoad = if ($null -ne $cpu -and $null -ne $cpu.LoadPercentage) { [double]$cpu.LoadPercentage } else { 0 }
+    $cpuName = if ($null -ne $cpu -and $cpu.Name) { $cpu.Name.Trim() } else { "CPU" }
+    $uptime = if ($null -ne $os.LastBootUpTime) { (Get-Date) - $os.LastBootUpTime } else { [TimeSpan]::Zero }
 
     if (-not $Once) { Clear-Host }
     $nowStr = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
@@ -60,7 +67,7 @@ function Render-Dashboard {
     Write-Host "  CLEAN UR DRIVE - MONITOR TASK MANAGER OTOMATIS   |   $nowStr" -ForegroundColor Cyan
     Write-Host "============================================================================" -ForegroundColor Cyan
     Write-Host ("  OS     : {0} (Build {1}) | Uptime: {2}d {3}h {4}m" -f $os.Caption, $os.BuildNumber, $uptime.Days, $uptime.Hours, $uptime.Minutes)
-    Write-Host ("  CPU    : {0}" -f $cpu.Name.Trim())
+    Write-Host ("  CPU    : {0}" -f $cpuName)
 
     $cpuColor = Get-StatusColor $cpuLoad
     Write-Host -NoNewline "  CPU    : "

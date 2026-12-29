@@ -111,6 +111,51 @@ describe('pathGuard & targetRegistry', () => {
     fs.writeFileSync(path.join(appsDir, '9.7.0.1000'), 'not a dir');
     fs.writeFileSync(path.join(appsDir, 'ProductInfo.xml'), '<packet><full_appver value="9.7.0.1000" /></packet>');
     expect(resolveCapCutOldVersions(appsDir)).toEqual([]);
+
+    // M3: Staged newer version must NOT be returned for deletion
+    fs.mkdirSync(path.join(appsDir, '9.9.0.5000'), { recursive: true });
+    fs.writeFileSync(path.join(appsDir, 'ProductInfo.xml'), '<packet><full_appver value="9.8.0.4213" /></packet>');
+    expect(resolveCapCutOldVersions(appsDir)).toEqual(['9.5.0.4049']);
+  });
+
+  it('assertSafeTargetPath fails closed without existsSync bypass, rejects empty root, and blocks extra browser secrets (C6, M1, M2)', () => {
+    const cacheRoot = path.join(env.localAppData, 'npm-cache');
+    fs.mkdirSync(cacheRoot, { recursive: true });
+
+    // Empty allowedRoot must be rejected instead of resolving to cwd
+    expect(() => assertSafeTargetPath(cacheRoot, '', env)).toThrow(/SECURITY_BLOCKED/);
+
+    // Dangling/non-existent path where checkReparsePoint detects symlink or EACCES must NOT be bypassed by existsSync
+    const danglingLink = path.join(cacheRoot, 'dangling-junction');
+    expect(() =>
+      assertSafeTargetPath(danglingLink, cacheRoot, env, {
+        checkReparsePoint: (p) => p.toLowerCase() === danglingLink.toLowerCase(),
+      })
+    ).toThrow(/REPARSE_POINT_BLOCKED/);
+
+    // M1: Additional browser sensitive files/dirs blocked
+    expect(
+      isHardBlockedPath(
+        path.join(env.localAppData, 'Google', 'Chrome', 'User Data', 'Default', 'Preferences'),
+        env
+      )
+    ).toBe(true);
+    expect(
+      isHardBlockedPath(
+        path.join(env.localAppData, 'Google', 'Chrome', 'User Data', 'Default', 'Login Data For Account'),
+        env
+      )
+    ).toBe(true);
+    expect(
+      isHardBlockedPath(
+        path.join(env.localAppData, 'Google', 'Chrome', 'User Data', 'Default', 'Sessions'),
+        env
+      )
+    ).toBe(true);
+
+    // M2: Control characters / null bytes rejected cleanly with SecurityViolationError
+    const dl = path.join(env.userProfile, 'Downloads');
+    expect(() => validateDownloadsInstallerName('bad\0name.exe', dl, env)).toThrow(/INVALID_DOWNLOAD_FILENAME/);
   });
 
   it('isReparsePointOrSymlink fails closed on non-ENOENT resolution errors (Important #3)', async () => {

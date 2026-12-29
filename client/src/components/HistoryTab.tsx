@@ -1,7 +1,7 @@
 import React from 'react';
 import { History as HistoryIcon, FlaskConical, CheckCircle2 } from 'lucide-react';
 import type { ActivityLogEntry, Language } from '../../../shared/types.js';
-import { formatBytes, formatDateTime } from '../lib/format.js';
+import { formatBytes, formatDateTime, formatNumber } from '../lib/format.js';
 import { getText } from '../lib/i18n.js';
 
 interface HistoryTabProps {
@@ -13,7 +13,10 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({ lang, entries }) => {
   const t = getText(lang);
   const realEntries = entries.filter((e) => !e.dryRun);
   const totalReclaimed = realEntries.reduce((sum, e) => sum + e.totalFreedBytes, 0);
-  const maxEntryBytes = Math.max(1, ...entries.map((e) => e.totalFreedBytes));
+  const maxEntryBytes = Math.max(
+    1,
+    ...entries.map((e) => e.totalFreedBytes + (e.recycledBytes ?? 0))
+  );
 
   return (
     <div className="space-y-4 cud-animate-in">
@@ -36,19 +39,24 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({ lang, entries }) => {
           <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-mono">
             {t.totalSessions}
           </div>
-          <div className="text-2xl font-bold font-mono tabular-nums mt-1">{entries.length}</div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-1">
+            {formatNumber(entries.length, lang)}
+          </div>
         </div>
       </div>
 
       {entries.length === 0 ? (
         <div className="cud-panel rounded-xl p-10 text-center space-y-2">
-          <HistoryIcon className="w-7 h-7 text-[var(--ink-muted)] mx-auto" />
+          <HistoryIcon className="w-7 h-7 text-[var(--ink-muted)] mx-auto" aria-hidden="true" />
           <p className="text-xs text-[var(--ink-secondary)]">{t.historyEmpty}</p>
         </div>
       ) : (
         <div className="cud-panel rounded-xl divide-y overflow-hidden">
           {entries.map((entry) => {
-            const pct = Math.max(4, (entry.totalFreedBytes / maxEntryBytes) * 100);
+            const recycledBytes = entry.recycledBytes ?? 0;
+            const totalMoved = entry.totalFreedBytes + recycledBytes;
+            const pct = totalMoved > 0 ? Math.max(4, (totalMoved / maxEntryBytes) * 100) : 0;
+
             return (
               <div
                 key={entry.id}
@@ -66,9 +74,9 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({ lang, entries }) => {
                       }}
                     >
                       {entry.dryRun ? (
-                        <FlaskConical className="w-3 h-3" />
+                        <FlaskConical className="w-3 h-3" aria-hidden="true" />
                       ) : (
-                        <CheckCircle2 className="w-3 h-3" />
+                        <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
                       )}
                       {entry.dryRun ? t.simBadge : t.realBadge}
                     </span>
@@ -91,11 +99,18 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({ lang, entries }) => {
                 </div>
 
                 <div className="text-left sm:text-right shrink-0">
-                  <div className="font-mono font-bold tabular-nums text-sm text-[var(--tier-safe)]">
-                    +{formatBytes(entry.totalFreedBytes)}
-                  </div>
+                  {entry.totalFreedBytes > 0 || recycledBytes === 0 ? (
+                    <div className="font-mono font-bold tabular-nums text-sm text-[var(--tier-safe)]">
+                      +{formatBytes(entry.totalFreedBytes)}
+                    </div>
+                  ) : null}
+                  {recycledBytes > 0 && (
+                    <div className="font-mono font-semibold tabular-nums text-xs text-[var(--tier-review)]">
+                      {formatBytes(recycledBytes)} · {t.recycleBinNote}
+                    </div>
+                  )}
                   <div className="text-[11px] font-mono text-[var(--ink-muted)]">
-                    {entry.totalDeletedFiles.toLocaleString()} {t.filesUnit}
+                    {formatNumber(entry.totalDeletedFiles, lang)} {t.filesUnit}
                   </div>
                 </div>
               </div>

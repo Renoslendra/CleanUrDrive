@@ -118,8 +118,8 @@ interface RawMetricsPayload {
 const COLLECT_METRICS_PS = `
 $ErrorActionPreference = 'SilentlyContinue'
 $os = Get-CimInstance Win32_OperatingSystem
-$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
-$pf = Get-CimInstance Win32_PageFileUsage | Select-Object -First 1
+$cpus = @(Get-CimInstance Win32_Processor)
+$pfs = @(Get-CimInstance Win32_PageFileUsage)
 $disks = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" | ForEach-Object {
   @{
     id = $_.DeviceID
@@ -137,94 +137,123 @@ $procs = @(Get-Process | Group-Object ProcessName | ForEach-Object {
     cpuSeconds = [math]::Round((($_.Group | Measure-Object CPU -Sum).Sum), 1)
   }
 } | Sort-Object workingSetMB -Descending | Select-Object -First 15)
-$uptimeSec = if ($os.LastBootUpTime) { [int64]((Get-Date) - $os.LastBootUpTime).TotalSeconds } else { 0 }
+$uptimeSec = if ($os.LastBootUpTime) { [int64][math]::Max(0, ((Get-Date) - $os.LastBootUpTime).TotalSeconds) } else { 0 }
+$cpuLoads = @($cpus | Where-Object { $null -ne $_.LoadPercentage } | ForEach-Object { [double]$_.LoadPercentage })
+$avgCpu = if ($cpuLoads.Count -gt 0) { ($cpuLoads | Measure-Object -Average).Average } else { 0 }
+$cpuNameVal = if ($cpus.Count -gt 0 -and $cpus[0].Name) { $cpus[0].Name.Trim() } else { 'CPU' }
+$pfAlloc = if ($pfs.Count -gt 0) { [int](($pfs | Measure-Object AllocatedBaseSize -Sum).Sum) } else { 0 }
+$pfCurr = if ($pfs.Count -gt 0) { [int](($pfs | Measure-Object CurrentUsage -Sum).Sum) } else { 0 }
 @{
   osCaption = if ($os.Caption) { $os.Caption.Trim() } else { 'Windows' }
   osBuild = if ($os.BuildNumber) { "$($os.BuildNumber)" } else { '' }
-  cpuName = if ($cpu.Name) { $cpu.Name.Trim() } else { 'CPU' }
-  cpuLoadPct = if ($null -ne $cpu.LoadPercentage) { [double]$cpu.LoadPercentage } else { 0 }
+  cpuName = $cpuNameVal
+  cpuLoadPct = [double]$avgCpu
   ramTotalKB = [int64]$os.TotalVisibleMemorySize
   ramFreeKB = [int64]$os.FreePhysicalMemory
   commitTotalKB = [int64]$os.TotalVirtualMemorySize
   commitFreeKB = [int64]$os.FreeVirtualMemory
-  pagefileAllocatedMB = if ($pf) { [int]$pf.AllocatedBaseSize } else { 0 }
-  pagefileCurrentMB = if ($pf) { [int]$pf.CurrentUsage } else { 0 }
+  pagefileAllocatedMB = $pfAlloc
+  pagefileCurrentMB = $pfCurr
   uptimeSeconds = $uptimeSec
   drives = $disks
   topProcesses = $procs
 } | ConvertTo-Json -Depth 4 -Compress
 `;
 
-let cachedSnapshot: { data: SystemSnapshot; fetchedAt: number } | null = null;
-let inflightSnapshot: Promise<SystemSnapshot> | null = null;
+let cachedSnapshot: { data: SystemSnapshot; fetchedAt: number; epoch: number } | null = null;
+let inflightSnapshot: { promise: Promise<SystemSnapshot>; epoch: number } | null = null;
+let cacheEpoch = 0;
 const CACHE_TTL_MS = 2000;
+
+function finiteOr(v: unknown, fallback = 0): number {
+  const n = Number(v);
+  return Number.isFinite(n) ? n : fallback;
+}
 
 export async function collectSystemSnapshot(forceFresh = false): Promise<SystemSnapshot> {
   const now = Date.now();
-  if (!forceFresh && cachedSnapshot && now - cachedSnapshot.fetchedAt < CACHE_TTL_MS) {
+  if (
+    !forceFresh &&
+    cachedSnapshot &&
+    cachedSnapshot.epoch === cacheEpoch &&
+    now - cachedSnapshot.fetchedAt < CACHE_TTL_MS
+  ) {
     return cachedSnapshot.data;
   }
-  if (inflightSnapshot) {
-    return inflightSnapshot;
+  if (!forceFresh && inflightSnapshot && inflightSnapshot.epoch === cacheEpoch) {
+    return inflightSnapshot.promise;
   }
 
-  inflightSnapshot = (async () => {
+  const reqEpoch = cacheEpoch;
+  let runPromise: Promise<SystemSnapshot> | null = null;
+  runPromise = (async () => {
     try {
       const raw = await runPowerShellJson<RawMetricsPayload>(COLLECT_METRICS_PS, 10000);
-      const ramTotalBytes = raw.ramTotalKB > 0 ? raw.ramTotalKB * 1024 : os.totalmem();
-      const ramFreeBytes = raw.ramTotalKB > 0 ? raw.ramFreeKB * 1024 : os.freemem();
+      const ramTotalKB = finiteOr(raw.ramTotalKB, 0);
+      const ramFreeKB = finiteOr(raw.ramFreeKB, 0);
+      const ramTotalBytes = ramTotalKB > 0 ? ramTotalKB * 1024 : os.totalmem();
+      const ramFreeBytes = ramTotalKB > 0 ? Math.max(0, ramFreeKB * 1024) : os.freemem();
       const ramUsedBytes = Math.max(0, ramTotalBytes - ramFreeBytes);
       const ramUsedPct = ramTotalBytes > 0 ? Number(((ramUsedBytes / ramTotalBytes) * 100).toFixed(1)) : 0;
 
-      const commitTotalBytes = raw.commitTotalKB * 1024;
-      const commitFreeBytes = raw.commitFreeKB * 1024;
+      const commitTotalBytes = Math.max(0, finiteOr(raw.commitTotalKB, 0) * 1024);
+      const commitFreeBytes = Math.max(0, finiteOr(raw.commitFreeKB, 0) * 1024);
       const commitUsedBytes = Math.max(0, commitTotalBytes - commitFreeBytes);
+      const cpuLoadPct = Math.max(0, Math.min(100, finiteOr(raw.cpuLoadPct, 0)));
+      const pagefileAllocatedMB = Math.max(0, finiteOr(raw.pagefileAllocatedMB, 0));
+      const pagefileCurrentMB = Math.max(0, finiteOr(raw.pagefileCurrentMB, 0));
 
       const drives: DiskDriveMetric[] = (raw.drives ?? []).map((d) => {
-        const usedBytes = Math.max(0, d.totalBytes - d.freeBytes);
-        const usedPct = d.totalBytes > 0 ? Number(((usedBytes / d.totalBytes) * 100).toFixed(1)) : 0;
+        const totalB = Math.max(0, finiteOr(d.totalBytes, 0));
+        const freeB = Math.max(0, finiteOr(d.freeBytes, 0));
+        const usedBytes = Math.max(0, totalB - freeB);
+        const usedPct = totalB > 0 ? Number(((usedBytes / totalB) * 100).toFixed(1)) : 0;
         return {
           id: d.id,
           label: d.label,
-          totalBytes: d.totalBytes,
+          totalBytes: totalB,
           usedBytes,
-          freeBytes: d.freeBytes,
+          freeBytes: freeB,
           usedPct,
         };
       });
 
-      const alerts = computeHealthAlerts(ramUsedPct, raw.cpuLoadPct, drives, raw.pagefileAllocatedMB);
-      const healthScore = computeHealthScore(ramUsedPct, raw.cpuLoadPct, drives);
+      const alerts = computeHealthAlerts(ramUsedPct, cpuLoadPct, drives, pagefileAllocatedMB);
+      const healthScore = computeHealthScore(ramUsedPct, cpuLoadPct, drives);
 
       const snapshot: SystemSnapshot = {
         timestamp: new Date().toISOString(),
-        osCaption: raw.osCaption,
-        osBuild: raw.osBuild,
-        cpuName: raw.cpuName,
-        cpuLoadPct: Number(raw.cpuLoadPct.toFixed(1)),
+        osCaption: raw.osCaption || 'Windows',
+        osBuild: raw.osBuild || '',
+        cpuName: raw.cpuName || 'CPU',
+        cpuLoadPct: Number(cpuLoadPct.toFixed(1)),
         ramTotalBytes,
         ramUsedBytes,
         ramFreeBytes,
         ramUsedPct,
         commitUsedBytes,
         commitTotalBytes,
-        pagefileAllocatedMB: raw.pagefileAllocatedMB,
-        pagefileCurrentMB: raw.pagefileCurrentMB,
-        uptimeSeconds: raw.uptimeSeconds,
+        pagefileAllocatedMB,
+        pagefileCurrentMB,
+        uptimeSeconds: Math.max(0, finiteOr(raw.uptimeSeconds, 0)),
         drives,
         topProcesses: Array.isArray(raw.topProcesses) ? raw.topProcesses : [],
         alerts,
         healthScore,
       };
 
-      cachedSnapshot = { data: snapshot, fetchedAt: Date.now() };
+      // Only cache if no RAM trim invalidated the epoch while this snapshot was in flight
+      if (reqEpoch === cacheEpoch) {
+        cachedSnapshot = { data: snapshot, fetchedAt: Date.now(), epoch: reqEpoch };
+      }
       return snapshot;
     } catch {
       const total = os.totalmem();
       const free = os.freemem();
       const used = Math.max(0, total - free);
       const ramUsedPct = total > 0 ? Number(((used / total) * 100).toFixed(1)) : 0;
-      const fallback: SystemSnapshot = {
+      // Do NOT pollute cachedSnapshot with transient error fallback
+      return {
         timestamp: new Date().toISOString(),
         osCaption: `Windows (${os.release()})`,
         osBuild: os.release(),
@@ -238,25 +267,30 @@ export async function collectSystemSnapshot(forceFresh = false): Promise<SystemS
         commitTotalBytes: total,
         pagefileAllocatedMB: 0,
         pagefileCurrentMB: 0,
-        uptimeSeconds: Math.floor(os.uptime()),
+        uptimeSeconds: Math.max(0, Math.floor(os.uptime())),
         drives: [],
         topProcesses: [],
         alerts: computeHealthAlerts(ramUsedPct, 0, [], 0),
         healthScore: computeHealthScore(ramUsedPct, 0, []),
       };
-      cachedSnapshot = { data: fallback, fetchedAt: Date.now() };
-      return fallback;
     } finally {
-      inflightSnapshot = null;
+      if (inflightSnapshot?.promise === runPromise) {
+        inflightSnapshot = null;
+      }
     }
   })();
 
-  return inflightSnapshot;
+  if (!forceFresh) {
+    inflightSnapshot = { promise: runPromise, epoch: reqEpoch };
+  }
+
+  return runPromise;
 }
 
 const TRIM_RAM_PS = `
-$ErrorActionPreference = 'SilentlyContinue'
+$ErrorActionPreference = 'Stop'
 $osBefore = Get-CimInstance Win32_OperatingSystem
+if ($null -eq $osBefore) { throw 'OS_METRICS_UNAVAILABLE' }
 $beforeFreeMB = [math]::Round($osBefore.FreePhysicalMemory / 1024, 1)
 Add-Type -TypeDefinition @"
 using System;
@@ -267,7 +301,7 @@ public static class CudRamTrim {
 }
 "@
 $trimmed = 0
-foreach ($p in (Get-Process | Where-Object { $_.Id -gt 4 -and $_.WorkingSet64 -gt 5MB })) {
+foreach ($p in (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Id -gt 4 -and $_.WorkingSet64 -gt 5MB })) {
   try {
     if ($p.Handle -ne [IntPtr]::Zero -and [CudRamTrim]::EmptyWorkingSet($p.Handle)) {
       $trimmed++
@@ -276,18 +310,29 @@ foreach ($p in (Get-Process | Where-Object { $_.Id -gt 4 -and $_.WorkingSet64 -g
 }
 Start-Sleep -Milliseconds 900
 $osAfter = Get-CimInstance Win32_OperatingSystem
-$afterFreeMB = [math]::Round($osAfter.FreePhysicalMemory / 1024, 1)
+$afterFreeMB = if ($null -ne $osAfter) { [math]::Round($osAfter.FreePhysicalMemory / 1024, 1) } else { $beforeFreeMB }
 @{
   beforeFreeMB = $beforeFreeMB
   afterFreeMB = $afterFreeMB
-  freedMB = [math]::Round(($afterFreeMB - $beforeFreeMB), 1)
+  freedMB = [math]::Max(0, [math]::Round(($afterFreeMB - $beforeFreeMB), 1))
   trimmedProcesses = $trimmed
 } | ConvertTo-Json -Compress
 `;
 
+let inflightTrim: Promise<TrimRamResult> | null = null;
+
 export async function trimUserWorkingSets(): Promise<TrimRamResult> {
+  if (inflightTrim) {
+    return inflightTrim;
+  }
+  cacheEpoch += 1;
   cachedSnapshot = null;
-  return runPowerShellJson<TrimRamResult>(TRIM_RAM_PS, 15000);
+  inflightTrim = runPowerShellJson<TrimRamResult>(TRIM_RAM_PS, 15000).finally(() => {
+    cacheEpoch += 1;
+    cachedSnapshot = null;
+    inflightTrim = null;
+  });
+  return inflightTrim;
 }
 
 export async function checkIsAdmin(): Promise<boolean> {

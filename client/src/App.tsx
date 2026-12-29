@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CheckCircle2 } from 'lucide-react';
 import type {
   ActivityLogEntry,
   AdminAction,
@@ -21,6 +22,7 @@ import { CleanerTab } from './components/CleanerTab.js';
 import { StartupServicesTab } from './components/StartupServicesTab.js';
 import { HistoryTab } from './components/HistoryTab.js';
 import { CommandPalette, type PaletteCommand } from './components/CommandPalette.js';
+import type { RibbonSegmentKey } from './components/StorageRibbon.js';
 
 function actionKey(a: AdminAction): string {
   if (a.type === 'admin-cache') return `cache:${a.targetId}`;
@@ -38,6 +40,8 @@ export const App: React.FC = () => {
   const [dryRun, setDryRun] = useState<boolean>(false);
   const [connected, setConnected] = useState<boolean>(false);
   const [paletteOpen, setPaletteOpen] = useState<boolean>(false);
+  const [confirmModalOpen, setConfirmModalOpen] = useState<boolean>(false);
+  const [ribbonFilter, setRibbonFilter] = useState<RibbonSegmentKey>('all');
 
   const [bootstrap, setBootstrap] = useState<BootstrapInfo | null>(null);
   const [metrics, setMetrics] = useState<SystemSnapshot | null>(null);
@@ -45,7 +49,10 @@ export const App: React.FC = () => {
   const [ramHistory, setRamHistory] = useState<number[]>([]);
 
   const [trimmingRam, setTrimmingRam] = useState(false);
-  const [ramToast, setRamToast] = useState<string | null>(null);
+  const [ramToastData, setRamToastData] = useState<{
+    freedMB: number;
+    trimmedProcesses: number;
+  } | null>(null);
 
   const [scanSummary, setScanSummary] = useState<ScanSummary | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -55,12 +62,20 @@ export const App: React.FC = () => {
   const [startups, setStartups] = useState<StartupEntry[]>([]);
   const [services, setServices] = useState<ServiceCatalogItem[]>([]);
   const [loadingStartup, setLoadingStartup] = useState(false);
+  const [togglingStartupIds, setTogglingStartupIds] = useState<Set<string>>(new Set());
   const [adminQueue, setAdminQueue] = useState<AdminAction[]>([]);
   const [applyingAdmin, setApplyingAdmin] = useState(false);
   const [adminFeedback, setAdminFeedback] = useState<AdminApplyResponse | null>(null);
 
   const [history, setHistory] = useState<ActivityLogEntry[]>([]);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  // Request sequence guards to prevent stale async responses overwriting newer state
+  const scanSeqRef = useRef(0);
+  const startupSeqRef = useRef(0);
+  const historySeqRef = useRef(0);
+  const langRef = useRef(lang);
+  langRef.current = lang;
 
   const t = getText(lang);
 
@@ -69,81 +84,113 @@ export const App: React.FC = () => {
     localStorage.setItem('cud_theme', dark ? 'dark' : 'light');
   }, [dark]);
 
+  // WCAG 3.1.1: Sync <html lang> dynamically whenever language changes
   useEffect(() => {
+    document.documentElement.lang = lang;
     localStorage.setItem('cud_lang', lang);
   }, [lang]);
 
-  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette (blocked while Confirm Dialog is open)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
+        if (confirmModalOpen) return;
         setPaletteOpen((v) => !v);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [confirmModalOpen]);
 
   const loadHistory = useCallback(async () => {
+    const seq = ++historySeqRef.current;
     try {
       const res = await api.getHistory();
-      setHistory(res.entries);
+      if (seq === historySeqRef.current) {
+        setHistory(res.entries);
+      }
     } catch {
-      // ignore transient error
+      if (seq === historySeqRef.current) {
+        setErrorBanner(getText(langRef.current).errHistoryLoad);
+      }
     }
   }, []);
 
   const loadStartupAndServices = useCallback(async () => {
+    const seq = ++startupSeqRef.current;
     setLoadingStartup(true);
     try {
       const res = await api.getStartupAndServices();
-      setStartups(res.startups);
-      setServices(res.services);
+      if (seq === startupSeqRef.current) {
+        setStartups(res.startups);
+        setServices(res.services);
+      }
     } catch (e: any) {
-      setErrorBanner(e?.message || 'Failed to load Startup & Services');
+      if (seq === startupSeqRef.current) {
+        setErrorBanner(e?.message || getText(langRef.current).errStartupLoad);
+      }
     } finally {
-      setLoadingStartup(false);
+      if (seq === startupSeqRef.current) {
+        setLoadingStartup(false);
+      }
     }
   }, []);
 
   const handleScan = useCallback(async () => {
+    const seq = ++scanSeqRef.current;
     setScanning(true);
     setCleanResult(null);
     setErrorBanner(null);
     try {
       const res = await api.scanDisk();
-      setScanSummary(res);
+      if (seq === scanSeqRef.current) {
+        setScanSummary(res);
+      }
     } catch (e: any) {
-      setErrorBanner(e?.message || 'Disk scan failed');
+      if (seq === scanSeqRef.current) {
+        setErrorBanner(e?.message || getText(langRef.current).errScanFailed);
+      }
     } finally {
-      setScanning(false);
+      if (seq === scanSeqRef.current) {
+        setScanning(false);
+      }
     }
   }, []);
 
   // Bootstrap, initial read-only scan, & SSE subscription (pauses on document.hidden)
   useEffect(() => {
+    let active = true;
     initSessionToken();
 
     void api
       .bootstrap()
-      .then((info) => setBootstrap(info))
-      .catch((e) => setErrorBanner(e?.message || 'Cannot connect to local server'));
+      .then((info) => {
+        if (active) setBootstrap(info);
+      })
+      .catch((e) => {
+        if (active) setErrorBanner(e?.message || getText(langRef.current).errServerConnect);
+      });
 
     void loadHistory();
     void loadStartupAndServices();
     void handleScan();
 
     let unsubscribe: (() => void) | null = null;
+    let hiddenAt: number | null = null;
+
     const connectSse = () => {
       unsubscribe?.();
       unsubscribe = api.subscribeMetrics(
         (snap) => {
+          if (!active) return;
           setMetrics(snap);
           setCpuHistory((prev) => [...prev.slice(-23), snap.cpuLoadPct]);
           setRamHistory((prev) => [...prev.slice(-23), snap.ramUsedPct]);
         },
-        (isUp) => setConnected(isUp)
+        (isUp) => {
+          if (active) setConnected(isUp);
+        }
       );
     };
 
@@ -151,15 +198,23 @@ export const App: React.FC = () => {
 
     const handleVisibility = () => {
       if (document.hidden) {
+        hiddenAt = Date.now();
         unsubscribe?.();
         unsubscribe = null;
       } else {
+        // Avoid stitching stale pre-sleep telemetry directly onto resumed timeline
+        if (hiddenAt !== null && Date.now() - hiddenAt > 15_000) {
+          setCpuHistory([]);
+          setRamHistory([]);
+        }
+        hiddenAt = null;
         connectSse();
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
+      active = false;
       document.removeEventListener('visibilitychange', handleVisibility);
       unsubscribe?.();
     };
@@ -167,19 +222,21 @@ export const App: React.FC = () => {
 
   const handleTrimRam = useCallback(async () => {
     setTrimmingRam(true);
-    setRamToast(null);
+    setRamToastData(null);
     setErrorBanner(null);
     try {
       const res = await api.trimRam();
-      setRamToast(getText(lang).ramTrimmedToast(res.freedMB, res.trimmedProcesses));
+      setRamToastData({ freedMB: res.freedMB, trimmedProcesses: res.trimmedProcesses });
       const fresh = await api.metrics();
       setMetrics(fresh);
+      setCpuHistory((prev) => [...prev.slice(-23), fresh.cpuLoadPct]);
+      setRamHistory((prev) => [...prev.slice(-23), fresh.ramUsedPct]);
     } catch (e: any) {
-      setErrorBanner(e?.message || 'Failed to trim RAM');
+      setErrorBanner(e?.message || getText(langRef.current).errTrimRam);
     } finally {
       setTrimmingRam(false);
     }
-  }, [lang]);
+  }, []);
 
   const handleClean = async (req: CleanRequest) => {
     setCleaning(true);
@@ -193,19 +250,28 @@ export const App: React.FC = () => {
         setScanSummary(refreshed);
       }
     } catch (e: any) {
-      setErrorBanner(e?.message || 'Cleanup failed');
+      setErrorBanner(e?.message || getText(langRef.current).errCleanFailed);
     } finally {
       setCleaning(false);
     }
   };
 
   const handleToggleHkcu = async (name: string, enabled: boolean) => {
+    const entryId = `HKCU:${name}`;
+    if (togglingStartupIds.has(entryId)) return;
     setErrorBanner(null);
+    setTogglingStartupIds((prev) => new Set(prev).add(entryId));
     try {
       const updated = await api.toggleHkcuStartup(name, enabled);
       setStartups((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
     } catch (e: any) {
-      setErrorBanner(e?.message || 'Failed to toggle startup entry');
+      setErrorBanner(e?.message || getText(langRef.current).errToggleStartup);
+    } finally {
+      setTogglingStartupIds((prev) => {
+        const next = new Set(prev);
+        next.delete(entryId);
+        return next;
+      });
     }
   };
 
@@ -220,30 +286,41 @@ export const App: React.FC = () => {
     });
   }, []);
 
-  const handleApplyAdminQueue = async () => {
-    if (adminQueue.length === 0) return;
+  const handleApplyAdminQueue = useCallback(async () => {
+    if (adminQueue.length === 0 || applyingAdmin) return;
+    const snapshot = [...adminQueue];
+    const submittedKeys = new Set(snapshot.map(actionKey));
     setApplyingAdmin(true);
     setAdminFeedback(null);
     setErrorBanner(null);
     try {
-      const res = await api.applyAdminActions(adminQueue);
+      const res = await api.applyAdminActions(snapshot);
       setAdminFeedback(res);
       if (res.ok) {
-        setAdminQueue([]);
+        // Remove only the submitted keys so any concurrent additions stay intact
+        setAdminQueue((prev) => prev.filter((a) => !submittedKeys.has(actionKey(a))));
       } else if (!res.cancelled && res.results.length > 0) {
-        // Keep only actions that failed so succeeded items are removed from queue
         const failedKeys = new Set(
           res.results.filter((r) => r.status === 'error').map((r) => actionKey(r.action))
         );
-        setAdminQueue((prev) => prev.filter((a) => failedKeys.has(actionKey(a))));
+        setAdminQueue((prev) =>
+          prev.filter((a) => !submittedKeys.has(actionKey(a)) || failedKeys.has(actionKey(a)))
+        );
       }
-      await loadStartupAndServices();
+
+      const cleanedAdminCache = res.results.some(
+        (r) => r.action.type === 'admin-cache' && r.status === 'ok'
+      );
+      await Promise.all([
+        loadStartupAndServices(),
+        cleanedAdminCache ? handleScan() : Promise.resolve(),
+      ]);
     } catch (e: any) {
-      setErrorBanner(e?.message || 'Failed to apply Administrator actions');
+      setErrorBanner(e?.message || getText(langRef.current).errAdminApply);
     } finally {
       setApplyingAdmin(false);
     }
-  };
+  }, [adminQueue, applyingAdmin, loadStartupAndServices, handleScan]);
 
   const commands: PaletteCommand[] = useMemo(
     () => [
@@ -251,7 +328,6 @@ export const App: React.FC = () => {
         id: 'act-scan',
         label: t.scanNow,
         group: lang === 'id' ? 'Aksi' : 'Action',
-        shortcut: 'S',
         run: () => {
           setActiveTab('cleaner');
           void handleScan();
@@ -261,7 +337,6 @@ export const App: React.FC = () => {
         id: 'act-ram',
         label: t.trimRamCta,
         group: lang === 'id' ? 'Aksi' : 'Action',
-        shortcut: 'R',
         run: () => void handleTrimRam(),
       },
       {
@@ -290,7 +365,7 @@ export const App: React.FC = () => {
       },
       {
         id: 'pref-dryrun',
-        label: `${t.dryRunLabel} (${dryRun ? 'OFF' : 'ON'})`,
+        label: `${t.dryRunLabel} (${dryRun ? t.dryRunOff : t.dryRunOn})`,
         group: lang === 'id' ? 'Preferensi' : 'Settings',
         run: () => setDryRun((v) => !v),
       },
@@ -332,12 +407,15 @@ export const App: React.FC = () => {
         metrics={metrics}
         trimmingRam={trimmingRam}
         onTrimRam={() => void handleTrimRam()}
-        onOpenCommandPalette={() => setPaletteOpen(true)}
+        onOpenCommandPalette={() => {
+          if (!confirmModalOpen) setPaletteOpen(true);
+        }}
         pendingAdminCount={adminQueue.length}
         reclaimableLabel={reclaimableLabel}
       >
         {errorBanner && (
           <div
+            role="alert"
             className="mb-4 px-4 py-2.5 rounded-xl text-xs flex items-center justify-between gap-2"
             style={{
               background: 'var(--tier-locked-soft)',
@@ -349,7 +427,35 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setErrorBanner(null)}
-              className="font-semibold underline cursor-pointer"
+              className="font-semibold underline cursor-pointer shrink-0"
+            >
+              {t.closeText}
+            </button>
+          </div>
+        )}
+
+        {/* Global Dismissible & Language-Reactive RAM Trim Toast (visible on ALL tabs!) */}
+        {ramToastData && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mb-4 px-4 py-2.5 rounded-xl text-xs font-medium flex items-center justify-between gap-2.5 cud-animate-in"
+            style={{
+              background: 'var(--tier-safe-soft)',
+              border: '1px solid var(--tier-safe)',
+              color: 'var(--tier-safe)',
+            }}
+          >
+            <span className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>
+                {t.ramTrimmedToast(ramToastData.freedMB, ramToastData.trimmedProcesses)}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setRamToastData(null)}
+              className="font-semibold underline cursor-pointer shrink-0"
             >
               {t.closeText}
             </button>
@@ -360,18 +466,23 @@ export const App: React.FC = () => {
           <CleanerTab
             lang={lang}
             dryRun={dryRun}
-            onToggleDryRun={() => setDryRun((v) => !v)}
             scanSummary={scanSummary}
             scanning={scanning}
             cleaning={cleaning}
             cleanResult={cleanResult}
             primaryDrive={primaryDrive}
             protectedZones={bootstrap?.protectedZones ?? []}
+            adminQueue={adminQueue}
+            applyingAdmin={applyingAdmin}
+            ribbonFilter={ribbonFilter}
+            onRibbonFilterChange={setRibbonFilter}
             onScan={() => void handleScan()}
             onClean={handleClean}
             onQueueAdminTarget={(targetId) =>
               toggleAdminAction({ type: 'admin-cache', targetId })
             }
+            onApplyAdminQueue={() => void handleApplyAdminQueue()}
+            onConfirmOpenChange={setConfirmModalOpen}
           />
         )}
 
@@ -383,9 +494,12 @@ export const App: React.FC = () => {
             cpuHistory={cpuHistory}
             ramHistory={ramHistory}
             trimmingRam={trimmingRam}
-            ramToast={ramToast}
             onTrimRam={() => void handleTrimRam()}
             onStartSafeScan={() => setActiveTab('cleaner')}
+            onSelectRibbonSegment={(seg) => {
+              setRibbonFilter(seg);
+              setActiveTab('cleaner');
+            }}
           />
         )}
 
@@ -398,11 +512,13 @@ export const App: React.FC = () => {
             adminQueue={adminQueue}
             applyingAdmin={applyingAdmin}
             adminFeedback={adminFeedback}
+            togglingStartupIds={togglingStartupIds}
             onRefresh={() => void loadStartupAndServices()}
             onToggleHkcu={handleToggleHkcu}
             onToggleAdminAction={toggleAdminAction}
             onClearAdminQueue={() => setAdminQueue([])}
             onApplyAdminQueue={() => void handleApplyAdminQueue()}
+            onDismissAdminFeedback={() => setAdminFeedback(null)}
           />
         )}
 
@@ -410,7 +526,7 @@ export const App: React.FC = () => {
       </Layout>
 
       <CommandPalette
-        open={paletteOpen}
+        open={paletteOpen && !confirmModalOpen}
         lang={lang}
         commands={commands}
         onClose={() => setPaletteOpen(false)}

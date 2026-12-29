@@ -28,7 +28,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const t = getText(lang);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -42,11 +45,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   }, [commands, query]);
 
   useEffect(() => {
-    if (open) {
-      setQuery('');
-      setActiveIndex(0);
-      setTimeout(() => inputRef.current?.focus(), 0);
-    }
+    if (!open) return;
+    previousFocusRef.current = document.activeElement as HTMLElement | null;
+    setQuery('');
+    setActiveIndex(0);
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => {
+      window.clearTimeout(timer);
+      previousFocusRef.current?.focus?.();
+    };
   }, [open]);
 
   useEffect(() => {
@@ -55,7 +62,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
   }, [filtered.length, activeIndex]);
 
+  useEffect(() => {
+    if (!open) return;
+    const el = optionRefs.current[activeIndex];
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ block: 'nearest' });
+    }
+  }, [activeIndex, open]);
+
   if (!open) return null;
+
+  const activeCmd = filtered[activeIndex];
+  const listboxId = 'cud-palette-listbox';
 
   const execute = (cmd: PaletteCommand) => {
     cmd.run();
@@ -65,7 +83,27 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       onClose();
+    } else if (e.key === 'Tab') {
+      // Keep Tab focus trapped inside the Command Palette dialog
+      const container = dialogRef.current;
+      if (!container) return;
+      const focusables = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          'input, button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      );
+      if (focusables.length === 0) return;
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (filtered.length > 0) setActiveIndex((i) => (i + 1) % filtered.length);
@@ -74,7 +112,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       if (filtered.length > 0) setActiveIndex((i) => (i - 1 + filtered.length) % filtered.length);
     } else if (e.key === 'Enter') {
       e.preventDefault();
-      if (filtered[activeIndex]) execute(filtered[activeIndex]);
+      if (activeCmd) execute(activeCmd);
     }
   };
 
@@ -82,25 +120,32 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Command Palette"
+      aria-label={t.commandPaletteAria}
       className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4 bg-black/60 backdrop-blur-xs"
       onClick={onClose}
       onKeyDown={handleKeyDown}
     >
       <div
+        ref={dialogRef}
         className="w-full max-w-lg rounded-2xl overflow-hidden cud-animate-in"
         style={{
           background: 'var(--bg-surface)',
           border: '1px solid var(--border-strong)',
-          boxShadow: '0 24px 64px rgba(0,0,0,0.55), var(--specular-top)',
+          boxShadow: 'var(--shadow-modal)',
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center gap-3 px-4 py-3 border-b">
-          <Search className="w-4 h-4 text-[var(--ink-muted)] shrink-0" />
+        <div className="flex items-center gap-3 px-4 py-3 border-b focus-within:border-[var(--series-ram)]">
+          <Search className="w-4 h-4 text-[var(--ink-muted)] shrink-0" aria-hidden="true" />
           <input
             ref={inputRef}
             type="text"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls={listboxId}
+            aria-autocomplete="list"
+            aria-activedescendant={activeCmd ? `cud-cmd-${activeCmd.id}` : undefined}
+            aria-label={t.commandSearchPlaceholder}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t.commandSearchPlaceholder}
@@ -109,7 +154,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           <span className="cud-kbd">ESC</span>
         </div>
 
-        <div className="max-h-72 overflow-y-auto p-1.5">
+        <div id={listboxId} role="listbox" className="max-h-72 overflow-y-auto p-1.5">
           {filtered.length === 0 ? (
             <div className="py-8 text-center text-xs text-[var(--ink-muted)]">
               {t.commandEmpty}
@@ -120,7 +165,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               return (
                 <button
                   key={cmd.id}
+                  id={`cud-cmd-${cmd.id}`}
+                  ref={(el) => {
+                    optionRefs.current[idx] = el;
+                  }}
                   type="button"
+                  role="option"
+                  aria-selected={active}
                   onMouseEnter={() => setActiveIndex(idx)}
                   onClick={() => execute(cmd)}
                   className="w-full flex items-center justify-between gap-3 px-3 py-2.5 rounded-lg text-left text-sm transition-colors cursor-pointer"
@@ -144,7 +195,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     {cmd.shortcut ? (
                       <span className="cud-kbd">{cmd.shortcut}</span>
                     ) : active ? (
-                      <CornerDownLeft className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
+                      <CornerDownLeft className="w-3.5 h-3.5 text-[var(--ink-muted)]" aria-hidden="true" />
                     ) : null}
                   </div>
                 </button>
