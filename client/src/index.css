@@ -1,0 +1,54 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+}
+
+@layer base {
+  :root {
+    color-scheme: light;
+    --bg-canvas: #f6f8fa;
+    --bg-surface: #ffffff;
+    --bg-subtle: #eef2f6;
+    --border-subtle: #e2e8f0;
+    --ink-primary: #0f172a;
+    --ink-secondary: #475569;
+  }
+
+  .dark {
+    color-scheme: dark;
+    --bg-canvas: #0b1117;
+    --bg-surface: #121b24;
+    --bg-subtle: #182430;
+    --border-subtle: #1f2d3d;
+    --ink-primary: #f1f5f9;
+    --ink-secondary: #94a3b8;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    margin: 0;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
