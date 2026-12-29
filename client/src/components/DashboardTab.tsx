@@ -1,22 +1,24 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Cpu,
-  MemoryStick,
+  AlertTriangle,
+  CheckCircle2,
+  Search,
+  ArrowUpDown,
   HardDrive,
   Sparkles,
   Zap,
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
 } from 'lucide-react';
-import type { Language, SystemSnapshot } from '../../../shared/types.js';
+import type { Language, ScanSummary, SystemSnapshot } from '../../../shared/types.js';
 import { formatBytes, formatUptime } from '../lib/format.js';
 import { getText } from '../lib/i18n.js';
-import { Sparkline } from './Sparkline.js';
+import { StorageRibbon } from './StorageRibbon.js';
+
+type SortColumn = 'workingSetMB' | 'commitMB' | 'cpuSeconds' | 'instances';
 
 interface DashboardTabProps {
   lang: Language;
   metrics: SystemSnapshot | null;
+  scanSummary: ScanSummary | null;
   cpuHistory: number[];
   ramHistory: number[];
   trimmingRam: boolean;
@@ -25,9 +27,23 @@ interface DashboardTabProps {
   onStartSafeScan: () => void;
 }
 
+function buildPolyline(values: number[], width: number, height: number): string {
+  const safe = values.length >= 2 ? values : [values[0] ?? 0, values[0] ?? 0];
+  const step = width / (safe.length - 1);
+  return safe
+    .map((v, i) => {
+      const clamped = Math.max(0, Math.min(100, v));
+      const x = i * step;
+      const y = height - (clamped / 100) * (height - 10) - 5;
+      return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
+    })
+    .join(' ');
+}
+
 export const DashboardTab: React.FC<DashboardTabProps> = ({
   lang,
   metrics,
+  scanSummary,
   cpuHistory,
   ramHistory,
   trimmingRam,
@@ -36,289 +52,386 @@ export const DashboardTab: React.FC<DashboardTabProps> = ({
   onStartSafeScan,
 }) => {
   const t = getText(lang);
-  const score = metrics?.healthScore ?? 85;
-  const circumference = 2 * Math.PI * 38;
-  const strokeDashoffset = circumference - (score / 100) * circumference;
+  const [procQuery, setProcQuery] = useState('');
+  const [sortBy, setSortBy] = useState<SortColumn>('workingSetMB');
 
-  const scoreTone =
-    score >= 80
-      ? { ring: '#059669', badge: 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300', label: t.healthGood }
-      : score >= 60
-        ? { ring: '#d97706', badge: 'bg-amber-500/12 text-amber-700 dark:text-amber-300', label: t.healthWarn }
-        : { ring: '#e11d48', badge: 'bg-rose-500/12 text-rose-700 dark:text-rose-300', label: t.healthCrit };
+  const primaryDrive = metrics?.drives?.[0] ?? null;
+
+  const filteredProcesses = useMemo(() => {
+    const q = procQuery.trim().toLowerCase();
+    return [...(metrics?.topProcesses ?? [])]
+      .filter((p) => (!q ? true : p.name.toLowerCase().includes(q)))
+      .sort((a, b) => b[sortBy] - a[sortBy]);
+  }, [metrics?.topProcesses, procQuery, sortBy]);
+
+  const maxProcRam = useMemo(
+    () => Math.max(1, ...filteredProcesses.map((p) => p.workingSetMB)),
+    [filteredProcesses]
+  );
+
+  const chartW = 560;
+  const chartH = 148;
+  const cpuPath = buildPolyline(cpuHistory, chartW, chartH);
+  const ramPath = buildPolyline(ramHistory, chartW, chartH);
+
+  const score = metrics?.healthScore ?? null;
+  const healthBadge =
+    score === null
+      ? null
+      : score >= 80
+        ? { color: 'var(--tier-safe)', bg: 'var(--tier-safe-soft)', text: `${score}/100 · ${t.healthGood}` }
+        : score >= 60
+          ? { color: 'var(--tier-review)', bg: 'var(--tier-review-soft)', text: `${score}/100 · ${t.healthWarn}` }
+          : { color: 'var(--tier-locked)', bg: 'var(--tier-locked-soft)', text: `${score}/100 · ${t.healthCrit}` };
 
   return (
-    <div className="space-y-6">
-      {/* Header + Primary Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t.dashTitle}</h1>
-          <p className="text-sm text-[var(--ink-secondary)] mt-1">{t.dashSubtitle}</p>
+    <div className="space-y-4 cud-animate-in">
+      {/* Header Row */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-xl font-semibold tracking-tight">{t.dashTitle}</h1>
+            {healthBadge && (
+              <span
+                className="px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold"
+                style={{ background: healthBadge.bg, color: healthBadge.color }}
+              >
+                {healthBadge.text}
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-[var(--ink-secondary)]">{t.dashSubtitle}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onTrimRam}
-            disabled={trimmingRam}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-sm font-semibold transition-colors cursor-pointer disabled:opacity-60"
-          >
-            <Zap className="w-4 h-4 text-teal-600 dark:text-teal-400" />
-            <span>{trimmingRam ? t.trimmingRam : t.trimRamCta}</span>
-          </button>
-          <button
-            type="button"
-            onClick={onStartSafeScan}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold shadow-sm shadow-teal-600/25 transition-colors cursor-pointer"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>{t.scanSafeCta}</span>
-          </button>
-        </div>
+
+        <button
+          type="button"
+          onClick={onStartSafeScan}
+          className="cud-cta inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>{t.scanSafeCta}</span>
+        </button>
       </div>
 
       {ramToast && (
-        <div className="flex items-center gap-2.5 px-4 py-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200 text-sm">
-          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+        <div
+          className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl text-xs font-medium"
+          style={{
+            background: 'var(--tier-safe-soft)',
+            border: '1px solid var(--tier-safe)',
+            color: 'var(--tier-safe)',
+          }}
+        >
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{ramToast}</span>
         </div>
       )}
 
-      {/* Signature Health & Live Telemetry Row */}
+      {/* Storage Ribbon directly integrated */}
+      <StorageRibbon
+        lang={lang}
+        drive={primaryDrive}
+        scanSummary={scanSummary}
+        onSelectSegment={() => onStartSafeScan()}
+      />
+
+      {/* Unified Dual-Axis Telemetry Chart + System Specs Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Health Score Card */}
-        <div className="lg:col-span-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 flex items-center gap-5">
-          <div className="relative w-24 h-24 shrink-0">
-            <svg viewBox="0 0 92 92" className="w-24 h-24 -rotate-90">
-              <circle
-                cx="46"
-                cy="46"
-                r="38"
-                fill="none"
-                stroke="currentColor"
-                className="text-slate-200 dark:text-slate-800"
-                strokeWidth="8"
+        <div className="lg:col-span-8 cud-panel rounded-xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold">{t.telemetryTitle}</h2>
+            <div className="flex items-center gap-4 text-xs font-mono tabular-nums">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-0.5 rounded-full bg-[#34d399]" />
+                <span className="text-[var(--ink-muted)]">{t.cpuLabel}</span>
+                <strong>{metrics ? `${metrics.cpuLoadPct.toFixed(0)}%` : '—'}</strong>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="w-2.5 h-0.5 rounded-full bg-[#60a5fa]" />
+                <span className="text-[var(--ink-muted)]">{t.ramLabel}</span>
+                <strong>{metrics ? `${metrics.ramUsedPct.toFixed(1)}%` : '—'}</strong>
+              </span>
+            </div>
+          </div>
+
+          <div
+            className="rounded-lg p-3"
+            style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-hairline)' }}
+          >
+            <svg viewBox={`0 0 ${chartW} ${chartH}`} className="w-full h-36 overflow-visible">
+              {[25, 50, 75].map((pct) => {
+                const y = chartH - (pct / 100) * (chartH - 10) - 5;
+                return (
+                  <g key={pct}>
+                    <line
+                      x1="0"
+                      y1={y}
+                      x2={chartW}
+                      y2={y}
+                      stroke="currentColor"
+                      className="text-slate-500/15"
+                      strokeDasharray="3 4"
+                    />
+                    <text
+                      x="2"
+                      y={y - 3}
+                      fontSize="9"
+                      fill="currentColor"
+                      className="text-[var(--ink-muted)] font-mono"
+                    >
+                      {pct}%
+                    </text>
+                  </g>
+                );
+              })}
+              <path
+                d={`${ramPath} L ${chartW} ${chartH} L 0 ${chartH} Z`}
+                fill="rgba(96, 165, 250, 0.1)"
               />
-              <circle
-                cx="46"
-                cy="46"
-                r="38"
+              <path
+                d={ramPath}
                 fill="none"
-                stroke={scoreTone.ring}
-                strokeWidth="8"
+                stroke="#60a5fa"
+                strokeWidth="2"
                 strokeLinecap="round"
-                strokeDasharray={circumference}
-                strokeDashoffset={strokeDashoffset}
-                className="transition-all duration-500"
+                strokeLinejoin="round"
+              />
+              <path
+                d={cpuPath}
+                fill="none"
+                stroke="#34d399"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
               />
             </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-2xl font-bold font-mono tabular-nums">{score}</span>
-              <span className="text-[10px] uppercase tracking-wider text-[var(--ink-secondary)]">/100</span>
-            </div>
           </div>
 
-          <div className="min-w-0 space-y-1.5">
-            <div className="text-xs font-medium text-[var(--ink-secondary)]">{t.healthScore}</div>
-            <span className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-semibold ${scoreTone.badge}`}>
-              {scoreTone.label}
-            </span>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1 text-xs">
+            <div>
+              <div className="text-[11px] text-[var(--ink-muted)]">{t.ramLabel}</div>
+              <div className="font-mono tabular-nums font-semibold mt-0.5">
+                {metrics ? `${formatBytes(metrics.ramUsedBytes)} / ${formatBytes(metrics.ramTotalBytes)}` : '—'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-[var(--ink-muted)]">{t.commitLabel}</div>
+              <div className="font-mono tabular-nums font-semibold mt-0.5">
+                {metrics ? formatBytes(metrics.commitUsedBytes) : '—'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-[var(--ink-muted)]">{t.pagefileLabel}</div>
+              <div className="font-mono tabular-nums font-semibold mt-0.5">
+                {metrics ? `${(metrics.pagefileAllocatedMB / 1024).toFixed(1)} GB` : '—'}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-[var(--ink-muted)]">{t.uptimeLabel}</div>
+              <div className="font-mono tabular-nums font-semibold mt-0.5">
+                {metrics ? formatUptime(metrics.uptimeSeconds, lang) : '—'}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Right Column: Diagnostics & Drives */}
+        <div className="lg:col-span-4 space-y-4">
+          {/* Actionable Alerts */}
+          <div className="cud-panel rounded-xl p-4 space-y-2.5">
+            <h2 className="text-sm font-semibold">{t.alertsTitle}</h2>
+            {metrics && metrics.alerts.length > 0 ? (
+              <div className="space-y-2">
+                {metrics.alerts.map((alert, idx) => (
+                  <div
+                    key={`${alert.code}-${idx}`}
+                    className="p-2.5 rounded-lg text-xs leading-relaxed space-y-2"
+                    style={{
+                      background:
+                        alert.severity === 'critical'
+                          ? 'var(--tier-locked-soft)'
+                          : 'var(--tier-review-soft)',
+                      color:
+                        alert.severity === 'critical'
+                          ? 'var(--tier-locked)'
+                          : 'var(--tier-review)',
+                    }}
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{lang === 'id' ? alert.messageId : alert.messageEn}</span>
+                    </div>
+                    {alert.code === 'HIGH_RAM' && (
+                      <button
+                        type="button"
+                        onClick={onTrimRam}
+                        disabled={trimmingRam}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[var(--bg-surface)] text-[var(--ink-primary)] text-[11px] font-semibold cursor-pointer"
+                      >
+                        <Zap className="w-3 h-3" />
+                        <span>{t.trimRamCta}</span>
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div
+                className="flex items-center gap-2 p-3 rounded-lg text-xs"
+                style={{ background: 'var(--tier-safe-soft)', color: 'var(--tier-safe)' }}
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{t.allHealthy}</span>
+              </div>
+            )}
+          </div>
+
+          {/* All Drives Breakdown */}
+          <div className="cud-panel rounded-xl p-4 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-semibold">
+              <HardDrive className="w-4 h-4 text-[var(--ink-muted)]" />
+              <span>{t.storageTitle}</span>
+            </div>
+            {metrics && metrics.drives.length > 0 ? (
+              <div className="space-y-3">
+                {metrics.drives.map((d) => (
+                  <div key={d.id} className="space-y-1 text-xs">
+                    <div className="flex justify-between">
+                      <span className="font-medium">
+                        {d.id} <span className="text-[var(--ink-muted)]">({d.label})</span>
+                      </span>
+                      <span className="font-mono tabular-nums text-[var(--ink-secondary)]">
+                        {formatBytes(d.freeBytes)} {t.freeSpace}
+                      </span>
+                    </div>
+                    <div className="h-1.5 rounded-full bg-[var(--bg-inset)] overflow-hidden">
+                      <div
+                        className="h-full rounded-full transition-all duration-300"
+                        style={{
+                          width: `${Math.min(100, d.usedPct)}%`,
+                          background:
+                            d.usedPct >= 85
+                              ? 'var(--tier-locked)'
+                              : d.usedPct >= 75
+                                ? 'var(--tier-review)'
+                                : 'var(--tier-safe)',
+                        }}
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-[var(--ink-muted)]">{t.noDrives}</p>
+            )}
             {metrics && (
-              <div className="text-xs text-[var(--ink-secondary)] pt-1 space-y-0.5">
-                <div className="truncate font-medium text-[var(--ink-primary)]">{metrics.osCaption}</div>
-                <div className="flex items-center gap-1 font-mono text-[11px]">
-                  <Clock className="w-3 h-3" />
-                  <span>
-                    {t.uptimeLabel}: {formatUptime(metrics.uptimeSeconds, lang)}
-                  </span>
-                </div>
+              <div className="pt-2 border-t text-[11px] text-[var(--ink-muted)] truncate" title={metrics.cpuName}>
+                {metrics.cpuName}
               </div>
             )}
           </div>
         </div>
-
-        {/* CPU Live Card */}
-        <div className="lg:col-span-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
-                <Cpu className="w-3.5 h-3.5 text-teal-600" />
-                <span>{t.cpuLabel}</span>
-              </div>
-              <div className="text-xs text-[var(--ink-secondary)] truncate mt-0.5" title={metrics?.cpuName}>
-                {metrics?.cpuName ?? '—'}
-              </div>
-            </div>
-            <div className="text-2xl font-bold font-mono tabular-nums">
-              {metrics ? `${metrics.cpuLoadPct.toFixed(0)}%` : '—'}
-            </div>
-          </div>
-          <Sparkline
-            values={cpuHistory}
-            strokeColor="#0d9488"
-            fillColor="rgba(13, 148, 136, 0.12)"
-          />
-        </div>
-
-        {/* RAM Live Card */}
-        <div className="lg:col-span-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 flex flex-col justify-between gap-3">
-          <div className="flex items-start justify-between gap-2">
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--ink-secondary)]">
-                <MemoryStick className="w-3.5 h-3.5 text-indigo-500" />
-                <span>{t.ramLabel}</span>
-              </div>
-              <div className="text-xs text-[var(--ink-secondary)] font-mono tabular-nums mt-0.5">
-                {metrics
-                  ? `${formatBytes(metrics.ramUsedBytes)} / ${formatBytes(metrics.ramTotalBytes)}`
-                  : '—'}
-              </div>
-            </div>
-            <div
-              className={`text-2xl font-bold font-mono tabular-nums ${
-                (metrics?.ramUsedPct ?? 0) >= 80 ? 'text-amber-600 dark:text-amber-400' : ''
-              }`}
-            >
-              {metrics ? `${metrics.ramUsedPct.toFixed(1)}%` : '—'}
-            </div>
-          </div>
-          <Sparkline
-            values={ramHistory}
-            strokeColor={(metrics?.ramUsedPct ?? 0) >= 80 ? '#d97706' : '#4f46e5'}
-            fillColor={
-              (metrics?.ramUsedPct ?? 0) >= 80
-                ? 'rgba(217, 119, 6, 0.12)'
-                : 'rgba(79, 70, 229, 0.12)'
-            }
-          />
-          {metrics && (
-            <div className="text-[11px] font-mono tabular-nums text-[var(--ink-secondary)] flex justify-between">
-              <span>
-                {t.commitLabel}: {formatBytes(metrics.commitUsedBytes)}
-              </span>
-              <span>Pagefile: {(metrics.pagefileAllocatedMB / 1024).toFixed(1)} GB</span>
-            </div>
-          )}
-        </div>
       </div>
 
-      {/* Automatic Alerts & Drive Storage */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Drive Storage */}
-        <div className="lg:col-span-7 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4">
-          <div className="flex items-center gap-2 text-sm font-semibold">
-            <HardDrive className="w-4 h-4 text-teal-600" />
-            <span>{t.storageTitle}</span>
+      {/* Searchable & Sortable Task Manager Table */}
+      <div className="cud-panel rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-rail)]">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold">{t.topProcessesTitle}</h2>
+            <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--bg-elevated)] text-[var(--tier-safe)]">
+              LIVE
+            </span>
           </div>
-          <div className="space-y-4">
-            {(metrics?.drives ?? []).map((drive) => {
-              const barColor =
-                drive.usedPct >= 85
-                  ? 'bg-rose-500'
-                  : drive.usedPct >= 75
-                    ? 'bg-amber-500'
-                    : 'bg-teal-600';
-              return (
-                <div key={drive.id} className="space-y-1.5">
-                  <div className="flex items-baseline justify-between text-sm">
-                    <span className="font-semibold">
-                      {drive.id}{' '}
-                      <span className="font-normal text-[var(--ink-secondary)]">({drive.label})</span>
-                    </span>
-                    <span className="font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
-                      <strong className="text-[var(--ink-primary)]">{formatBytes(drive.freeBytes)}</strong>{' '}
-                      {t.freeSpace} • {drive.usedPct.toFixed(1)}% {t.usedSpace}
-                    </span>
-                  </div>
-                  <div className="h-2.5 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all duration-500 ${barColor}`}
-                      style={{ width: `${Math.min(100, drive.usedPct)}%` }}
-                    />
-                  </div>
-                  <div className="text-[11px] font-mono tabular-nums text-[var(--ink-secondary)]">
-                    {formatBytes(drive.usedBytes)} / {formatBytes(drive.totalBytes)}
-                  </div>
-                </div>
-              );
-            })}
-            {(!metrics || metrics.drives.length === 0) && (
-              <div className="text-sm text-[var(--ink-secondary)]">Memuat kapasitas drive...</div>
-            )}
+
+          <div
+            className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg w-full sm:w-60"
+            style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-hairline)' }}
+          >
+            <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
+            <input
+              type="text"
+              value={procQuery}
+              onChange={(e) => setProcQuery(e.target.value)}
+              placeholder={t.filterProcessesPlaceholder}
+              className="w-full bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+            />
           </div>
         </div>
 
-        {/* Automatic Health Alerts */}
-        <div className="lg:col-span-5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-3">
-          <div className="text-sm font-semibold">{t.alertsTitle}</div>
-          {metrics && metrics.alerts.length > 0 ? (
-            <div className="space-y-2.5">
-              {metrics.alerts.map((alert, i) => (
-                <div
-                  key={`${alert.code}-${i}`}
-                  className={`flex items-start gap-2.5 p-3 rounded-xl text-xs leading-relaxed border ${
-                    alert.severity === 'critical'
-                      ? 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-900/50 text-rose-900 dark:text-rose-200'
-                      : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/50 text-amber-900 dark:text-amber-200'
-                  }`}
-                >
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{lang === 'id' ? alert.messageId : alert.messageEn}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <div className="flex items-center gap-2.5 p-3.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50 text-emerald-900 dark:text-emerald-200 text-xs">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
-              <span>{t.allHealthy}</span>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* Grouped Top Processes (Task Manager Style) */}
-      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
-        <div className="px-5 py-4 border-b border-[var(--border-subtle)] flex items-center justify-between">
-          <h2 className="text-sm font-semibold">{t.topProcessesTitle}</h2>
-          <span className="text-[11px] font-mono text-[var(--ink-secondary)]">LIVE • 2.5s</span>
-        </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm text-left">
-            <thead className="bg-[var(--bg-canvas)] text-[11px] uppercase tracking-wider text-[var(--ink-secondary)]">
+          <table className="w-full text-xs text-left">
+            <thead className="border-b text-[11px] uppercase tracking-wider text-[var(--ink-muted)] bg-[var(--bg-inset)]">
               <tr>
-                <th className="py-2.5 px-5 font-medium">{t.colApp}</th>
-                <th className="py-2.5 px-3 font-medium text-right">{t.colProcs}</th>
-                <th className="py-2.5 px-4 font-medium text-right">{t.colRam}</th>
-                <th className="py-2.5 px-4 font-medium text-right">{t.colCommit}</th>
-                <th className="py-2.5 px-5 font-medium text-right">{t.colCpu}</th>
+                <th className="py-2.5 px-4 font-medium">{t.colApp}</th>
+                {(
+                  [
+                    ['instances', t.colProcs],
+                    ['workingSetMB', t.colRam],
+                    ['commitMB', t.colCommit],
+                    ['cpuSeconds', t.colCpu],
+                  ] as Array<[SortColumn, string]>
+                ).map(([col, label]) => (
+                  <th key={col} className="py-2.5 px-4 font-medium text-right">
+                    <button
+                      type="button"
+                      onClick={() => setSortBy(col)}
+                      className={`inline-flex items-center gap-1 cursor-pointer hover:text-[var(--ink-primary)] ${
+                        sortBy === col ? 'text-[var(--ink-primary)] font-semibold' : ''
+                      }`}
+                    >
+                      <span>{label}</span>
+                      <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-[var(--border-subtle)]">
-              {(metrics?.topProcesses ?? []).map((proc) => {
+            <tbody className="divide-y">
+              {filteredProcesses.map((proc) => {
                 const heavy = proc.workingSetMB >= 500;
+                const barWidth = Math.max(3, (proc.workingSetMB / maxProcRam) * 100);
                 return (
-                  <tr key={proc.name} className="hover:bg-[var(--bg-canvas)]/60 transition-colors">
-                    <td className="py-2.5 px-5 font-medium flex items-center gap-2">
-                      <span
-                        className={`w-1.5 h-1.5 rounded-full ${
-                          heavy ? 'bg-amber-500' : 'bg-teal-500/70'
-                        }`}
-                      />
-                      <span>{proc.name}</span>
+                  <tr
+                    key={proc.name}
+                    className="hover:bg-[var(--bg-elevated)]/70 transition-colors"
+                  >
+                    <td className="py-2.5 px-4">
+                      <div className="flex items-center gap-2.5">
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{
+                            background: heavy ? 'var(--tier-review)' : 'var(--series-ram)',
+                          }}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-[var(--ink-primary)] truncate">
+                            {proc.name}
+                          </div>
+                          <div className="h-0.5 mt-1 w-28 rounded-full bg-[var(--bg-inset)] overflow-hidden">
+                            <div
+                              className="h-full rounded-full"
+                              style={{
+                                width: `${barWidth}%`,
+                                background: heavy ? 'var(--tier-review)' : 'var(--series-ram)',
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
                       {proc.instances}
                     </td>
                     <td
-                      className={`py-2.5 px-4 text-right font-mono tabular-nums font-semibold ${
-                        heavy ? 'text-amber-600 dark:text-amber-400' : ''
-                      }`}
+                      className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold"
+                      style={{ color: heavy ? 'var(--tier-review)' : 'var(--ink-primary)' }}
                     >
                       {proc.workingSetMB.toFixed(1)} MB
                     </td>
                     <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
                       {proc.commitMB.toFixed(1)} MB
                     </td>
-                    <td className="py-2.5 px-5 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
+                    <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[var(--ink-muted)]">
                       {proc.cpuSeconds.toFixed(1)}
                     </td>
                   </tr>

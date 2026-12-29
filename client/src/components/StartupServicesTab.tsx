@@ -27,7 +27,7 @@ interface StartupServicesTabProps {
   adminFeedback: AdminApplyResponse | null;
   onRefresh: () => void;
   onToggleHkcu: (name: string, enabled: boolean) => void;
-  onQueueAdminAction: (action: AdminAction) => void;
+  onToggleAdminAction: (action: AdminAction) => void;
   onClearAdminQueue: () => void;
   onApplyAdminQueue: () => void;
 }
@@ -42,7 +42,7 @@ export const StartupServicesTab: React.FC<StartupServicesTabProps> = ({
   adminFeedback,
   onRefresh,
   onToggleHkcu,
-  onQueueAdminAction,
+  onToggleAdminAction,
   onClearAdminQueue,
   onApplyAdminQueue,
 }) => {
@@ -57,110 +57,122 @@ export const StartupServicesTab: React.FC<StartupServicesTabProps> = ({
     adminQueue.some((a) => a.type === 'hklm-startup' && a.name === name);
 
   return (
-    <div className="space-y-6 pb-24">
+    <div className="space-y-5 pb-24 cud-animate-in">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t.startupTitle}</h1>
-          <p className="text-sm text-[var(--ink-secondary)] mt-1">{t.startupSubtitle}</p>
+          <h1 className="text-xl font-semibold tracking-tight">{t.startupTitle}</h1>
+          <p className="text-xs text-[var(--ink-secondary)] mt-0.5">{t.startupSubtitle}</p>
         </div>
         <button
           type="button"
           onClick={onRefresh}
           disabled={loading}
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-sm font-medium cursor-pointer"
+          className="cud-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer"
         >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           <span>Refresh</span>
         </button>
       </div>
 
       {adminFeedback && (
         <div
-          className={`p-4 rounded-2xl border text-sm space-y-1 ${
-            adminFeedback.ok
-              ? 'bg-emerald-50 dark:bg-emerald-950/35 border-emerald-200 dark:border-emerald-800/60 text-emerald-900 dark:text-emerald-200'
-              : 'bg-amber-50 dark:bg-amber-950/35 border-amber-200 dark:border-amber-800/60 text-amber-900 dark:text-amber-200'
-          }`}
+          className="p-4 rounded-xl text-xs space-y-1.5"
+          style={{
+            background: adminFeedback.ok ? 'var(--tier-safe-soft)' : 'var(--tier-review-soft)',
+            border: `1px solid ${adminFeedback.ok ? 'var(--tier-safe)' : 'var(--tier-review)'}`,
+            color: adminFeedback.ok ? 'var(--tier-safe)' : 'var(--tier-review)',
+          }}
         >
-          <div className="font-semibold flex items-center gap-2">
+          <div className="font-semibold flex items-center gap-2 text-sm">
             <CheckCircle2 className="w-4 h-4" />
             <span>
               {adminFeedback.cancelled
-                ? 'Konfirmasi UAC dibatalkan oleh pengguna.'
+                ? t.adminCancelled
                 : adminFeedback.ok
-                  ? 'Seluruh perubahan Administrator berhasil diterapkan.'
-                  : 'Sebagian perubahan selesai dengan catatan.'}
+                  ? t.adminSuccess
+                  : t.adminPartial}
             </span>
           </div>
           {adminFeedback.results.map((r, i) => (
-            <div key={i} className="text-xs font-mono opacity-90">
+            <div key={i} className="font-mono opacity-90">
               • {r.status.toUpperCase()}: {r.message}
             </div>
           ))}
         </div>
       )}
 
-      {/* Startup Apps */}
-      <section className="space-y-3">
-        <div className="flex items-center gap-2">
-          <Power className="w-4 h-4 text-teal-600" />
-          <h2 className="text-base font-bold">{t.startupAppsHeading}</h2>
+      {/* Startup Apps Panel */}
+      <section className="cud-panel rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b bg-[var(--bg-rail)] flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Power className="w-4 h-4 text-[var(--series-ram)]" />
+            <h2 className="text-sm font-semibold">{t.startupAppsHeading}</h2>
+          </div>
+          <span className="font-mono text-[11px] text-[var(--ink-muted)]">{startups.length}</span>
         </div>
 
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
+        <div className="divide-y">
           {startups.length === 0 ? (
-            <div className="p-6 text-sm text-[var(--ink-secondary)]">{t.startupEmpty}</div>
+            <div className="p-5 text-xs text-[var(--ink-muted)]">{t.startupEmpty}</div>
           ) : (
             startups.map((entry) => {
               const queued = entry.requiresAdmin && isHklmQueued(entry.name);
+              const displayedEnabled = queued ? !entry.enabled : entry.enabled;
+
               return (
                 <div
                   key={entry.id}
-                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                  className="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--bg-elevated)]/60 transition-colors"
                 >
-                  <div className="min-w-0 space-y-1">
+                  <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-sm">{entry.name}</span>
+                      <span className="font-medium text-[13px]">{entry.name}</span>
                       <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                          entry.requiresAdmin
-                            ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                            : 'bg-teal-500/12 text-teal-700 dark:text-teal-300'
-                        }`}
+                        className="px-1.5 py-0.5 rounded text-[10px] font-mono"
+                        style={{
+                          background: entry.requiresAdmin
+                            ? 'var(--tier-review-soft)'
+                            : 'var(--tier-safe-soft)',
+                          color: entry.requiresAdmin
+                            ? 'var(--tier-review)'
+                            : 'var(--tier-safe)',
+                        }}
                       >
                         {entry.requiresAdmin ? t.hklmBadge : t.hkcuBadge}
                       </span>
                       {queued && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-indigo-500/20 text-indigo-400">
                           {t.queuedBadge}
                         </span>
                       )}
                     </div>
-                    <div className="text-xs font-mono text-[var(--ink-secondary)] truncate" title={entry.command}>
+                    <div
+                      className="text-[11px] font-mono text-[var(--ink-muted)] truncate"
+                      title={entry.command}
+                    >
                       {entry.command}
                     </div>
                   </div>
 
                   <div className="flex items-center gap-3 shrink-0">
                     <span
-                      className={`text-xs font-semibold ${
-                        entry.enabled
-                          ? 'text-emerald-700 dark:text-emerald-400'
-                          : 'text-[var(--ink-secondary)]'
-                      }`}
+                      className="text-xs font-medium"
+                      style={{
+                        color: displayedEnabled ? 'var(--tier-safe)' : 'var(--ink-muted)',
+                      }}
                     >
-                      {entry.enabled ? t.enabledText : t.disabledText}
+                      {displayedEnabled ? t.enabledText : t.disabledText}
                     </span>
                     <button
                       type="button"
                       role="switch"
-                      aria-checked={entry.enabled}
+                      aria-checked={displayedEnabled}
                       onClick={() => {
                         if (!entry.requiresAdmin) {
                           onToggleHkcu(entry.name, !entry.enabled);
                         } else if (entry.scope === 'HKLM' || entry.scope === 'HKLM_WOW64') {
-                          onQueueAdminAction({
+                          onToggleAdminAction({
                             type: 'hklm-startup',
                             name: entry.name,
                             scope: entry.scope,
@@ -168,13 +180,13 @@ export const StartupServicesTab: React.FC<StartupServicesTabProps> = ({
                           });
                         }
                       }}
-                      className={`w-11 h-6 rounded-full p-0.5 transition-colors cursor-pointer flex items-center ${
-                        entry.enabled
-                          ? 'bg-teal-600 justify-end'
-                          : 'bg-slate-300 dark:bg-slate-700 justify-start'
-                      }`}
+                      className="w-10 h-5.5 rounded-full p-0.5 transition-colors cursor-pointer flex items-center"
+                      style={{
+                        background: displayedEnabled ? 'var(--tier-safe)' : 'var(--border-strong)',
+                        justifyContent: displayedEnabled ? 'flex-end' : 'flex-start',
+                      }}
                     >
-                      <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+                      <span className="w-4.5 h-4.5 rounded-full bg-white shadow-xs" />
                     </button>
                   </div>
                 </div>
@@ -184,21 +196,22 @@ export const StartupServicesTab: React.FC<StartupServicesTabProps> = ({
         </div>
       </section>
 
-      {/* Curated Known-Safe Services */}
-      <section className="space-y-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <Shield className="w-4 h-4 text-teal-600" />
-            <h2 className="text-base font-bold">{t.servicesHeading}</h2>
+      {/* Curated Services Panel */}
+      <section className="cud-panel rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b bg-[var(--bg-rail)] space-y-0.5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Shield className="w-4 h-4 text-[var(--tier-safe)]" />
+              <h2 className="text-sm font-semibold">{t.servicesHeading}</h2>
+            </div>
+            <span className="font-mono text-[11px] text-[var(--ink-muted)]">{services.length}</span>
           </div>
-          <p className="text-xs text-[var(--ink-secondary)] mt-1">{t.servicesSub}</p>
+          <p className="text-[11.5px] text-[var(--ink-secondary)]">{t.servicesSub}</p>
         </div>
 
-        <div className="grid grid-cols-1 gap-3">
+        <div className="divide-y">
           {services.length === 0 ? (
-            <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 text-sm text-[var(--ink-secondary)]">
-              {t.servicesEmpty}
-            </div>
+            <div className="p-5 text-xs text-[var(--ink-muted)]">{t.servicesEmpty}</div>
           ) : (
             services.map((svc) => {
               const queued = isServiceQueued(svc.name);
@@ -206,16 +219,16 @@ export const StartupServicesTab: React.FC<StartupServicesTabProps> = ({
               return (
                 <div
                   key={svc.name}
-                  className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
+                  className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--bg-elevated)]/60 transition-colors"
                 >
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-sm">{svc.displayName}</span>
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
-                        {svc.startMode} • {svc.status}
+                      <span className="font-medium text-[13px]">{svc.displayName}</span>
+                      <span className="px-1.5 py-0.5 rounded text-[10.5px] font-mono bg-[var(--bg-inset)] text-[var(--ink-secondary)] border">
+                        {svc.startMode} · {svc.status}
                       </span>
                       {queued && (
-                        <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-500/15 text-indigo-700 dark:text-indigo-300">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-mono bg-indigo-500/20 text-indigo-400">
                           {t.queuedBadge}
                         </span>
                       )}
@@ -223,37 +236,40 @@ export const StartupServicesTab: React.FC<StartupServicesTabProps> = ({
                     <p className="text-xs text-[var(--ink-secondary)]">
                       {lang === 'id' ? svc.descriptionId : svc.descriptionEn}
                     </p>
-                    <p className="text-xs text-emerald-700 dark:text-emerald-400">
+                    <p className="text-[11.5px] text-[var(--tier-safe)]">
                       {lang === 'id' ? svc.impactId : svc.impactEn}
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="shrink-0">
                     {!isManual ? (
                       <button
                         type="button"
                         onClick={() =>
-                          onQueueAdminAction({ type: 'service-manual', serviceName: svc.name })
+                          onToggleAdminAction({ type: 'service-manual', serviceName: svc.name })
                         }
-                        className="px-3.5 py-2 rounded-xl border border-amber-400/70 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 text-xs font-semibold cursor-pointer"
+                        className="cud-btn-secondary px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
+                        style={
+                          queued
+                            ? { borderColor: 'var(--tier-review)', color: 'var(--tier-review)' }
+                            : undefined
+                        }
                       >
-                        {t.setManualBtn}
+                        {queued ? `${t.queuedBadge} ✓` : t.setManualBtn}
                       </button>
                     ) : svc.canRestore ? (
                       <button
                         type="button"
                         onClick={() =>
-                          onQueueAdminAction({ type: 'service-restore', serviceName: svc.name })
+                          onToggleAdminAction({ type: 'service-restore', serviceName: svc.name })
                         }
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-[var(--border-subtle)] hover:bg-[var(--bg-subtle)] text-xs font-semibold cursor-pointer"
+                        className="cud-btn-secondary inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>{t.restoreBtn}</span>
                       </button>
                     ) : (
-                      <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 px-2">
-                        Manual ✓
-                      </span>
+                      <span className="font-mono text-xs text-[var(--tier-safe)]">Manual ✓</span>
                     )}
                   </div>
                 </div>
@@ -263,19 +279,26 @@ export const StartupServicesTab: React.FC<StartupServicesTabProps> = ({
         </div>
       </section>
 
-      {/* Floating Admin UAC Batch Action Bar */}
+      {/* Floating Admin UAC Deck */}
       {adminQueue.length > 0 && (
-        <div className="fixed bottom-5 right-5 left-5 md:left-72 z-40 max-w-4xl mx-auto">
-          <div className="rounded-2xl bg-slate-900 dark:bg-teal-950 text-white border border-slate-700 dark:border-teal-700 px-5 py-3.5 shadow-2xl flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 text-sm">
-              <KeyRound className="w-4 h-4 text-amber-400 shrink-0" />
-              <span className="font-medium">{t.floatingAdminText(adminQueue.length)}</span>
+        <div className="fixed bottom-4 left-4 right-4 md:left-[264px] z-40 max-w-6xl mx-auto cud-animate-in">
+          <div
+            className="rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 backdrop-blur-md"
+            style={{
+              background: 'color-mix(in srgb, var(--bg-surface) 94%, transparent)',
+              border: '1px solid var(--tier-review)',
+              boxShadow: '0 16px 40px rgba(0,0,0,0.45), var(--specular-top)',
+            }}
+          >
+            <div className="flex items-center gap-2.5 text-xs font-medium">
+              <KeyRound className="w-4 h-4 text-[var(--tier-review)] shrink-0" />
+              <span>{t.floatingAdminText(adminQueue.length)}</span>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={onClearAdminQueue}
-                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-medium text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
+                className="cud-btn-secondary inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
                 <span>{t.clearQueueBtn}</span>
@@ -284,7 +307,7 @@ export const StartupServicesTab: React.FC<StartupServicesTabProps> = ({
                 type="button"
                 disabled={applyingAdmin}
                 onClick={onApplyAdminQueue}
-                className="px-4 py-2 rounded-xl bg-teal-500 hover:bg-teal-400 text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-60"
+                className="cud-cta px-4 py-1.5 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-60"
               >
                 {applyingAdmin ? t.applyingAdmin : t.applyAdminBtn}
               </button>

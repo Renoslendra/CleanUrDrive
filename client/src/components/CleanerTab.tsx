@@ -8,13 +8,16 @@ import {
   FlaskConical,
   CheckCircle2,
   Recycle,
+  KeyRound,
+  FolderLock,
   ChevronDown,
   ChevronUp,
-  KeyRound,
+  ArrowRight,
 } from 'lucide-react';
 import type {
   CleanRequest,
   CleanResult,
+  DiskDriveMetric,
   Language,
   ProtectedZone,
   ScanSummary,
@@ -22,6 +25,9 @@ import type {
 } from '../../../shared/types.js';
 import { formatBytes } from '../lib/format.js';
 import { getText } from '../lib/i18n.js';
+import { StorageRibbon, type RibbonSegmentKey } from './StorageRibbon.js';
+
+type FilterTab = 'all' | 'tier1' | 'tier2' | 'admin';
 
 interface CleanerTabProps {
   lang: Language;
@@ -31,6 +37,7 @@ interface CleanerTabProps {
   scanning: boolean;
   cleaning: boolean;
   cleanResult: CleanResult | null;
+  primaryDrive: DiskDriveMetric | null;
   protectedZones: ProtectedZone[];
   onScan: () => void;
   onClean: (req: CleanRequest) => void;
@@ -44,6 +51,7 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
   scanning,
   cleaning,
   cleanResult,
+  primaryDrive,
   protectedZones,
   onScan,
   onClean,
@@ -52,8 +60,13 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
   const t = getText(lang);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [selectedDownloads, setSelectedDownloads] = useState<Set<string>>(new Set());
-  const [showDownloadsList, setShowDownloadsList] = useState(false);
+  const [inspectedId, setInspectedId] = useState<string | null>(null);
+  const [filterTab, setFilterTab] = useState<FilterTab>('all');
+  const [ribbonFilter, setRibbonFilter] = useState<RibbonSegmentKey>('all');
+  const [query, setQuery] = useState('');
+  const [showProtected, setShowProtected] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [queuedNoticeId, setQueuedNoticeId] = useState<string | null>(null);
 
   // Auto-select ONLY non-admin Tier 1 safe items with bytes > 0 after a fresh scan
   useEffect(() => {
@@ -66,16 +79,63 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
     }
     setSelectedIds(safeDefaults);
     setSelectedDownloads(new Set());
+
+    const sorted = [...scanSummary.targets].sort((a, b) => b.bytes - a.bytes);
+    const firstNonEmpty = sorted.find((x) => x.bytes > 0) ?? sorted[0] ?? null;
+    setInspectedId(firstNonEmpty?.id ?? null);
   }, [scanSummary]);
 
-  const tier1Targets = useMemo(
-    () => (scanSummary?.targets ?? []).filter((x) => x.tier === 1),
-    [scanSummary]
+  // Escape key closes confirmation dialog
+  useEffect(() => {
+    if (!confirmOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setConfirmOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmOpen]);
+
+  const filteredTargets = useMemo(() => {
+    if (!scanSummary) return [];
+    const q = query.trim().toLowerCase();
+    return [...scanSummary.targets]
+      .filter((item) => {
+        if (filterTab === 'tier1' && item.tier !== 1) return false;
+        if (filterTab === 'tier2' && item.tier !== 2) return false;
+        if (filterTab === 'admin' && !item.requiresAdmin) return false;
+        if (ribbonFilter === 'browser' && !(item.tier === 1 && item.category === 'browser')) return false;
+        if (
+          ribbonFilter === 'gpu-app' &&
+          !(item.tier === 1 && (item.category === 'gpu' || item.category === 'app' || item.category === 'system'))
+        ) {
+          return false;
+        }
+        if (ribbonFilter === 'dev' && !(item.tier === 1 && item.category === 'developer')) return false;
+        if (ribbonFilter === 'tier2' && item.tier !== 2) return false;
+        if (q) {
+          const label = (lang === 'id' ? item.labelId : item.labelEn).toLowerCase();
+          const desc = (lang === 'id' ? item.descriptionId : item.descriptionEn).toLowerCase();
+          return label.includes(q) || desc.includes(q) || item.id.includes(q);
+        }
+        return true;
+      })
+      .sort((a, b) => b.bytes - a.bytes || a.tier - b.tier);
+  }, [scanSummary, filterTab, ribbonFilter, query, lang]);
+
+  const maxTargetBytes = useMemo(
+    () => Math.max(1, ...filteredTargets.map((x) => x.bytes)),
+    [filteredTargets]
   );
-  const tier2Targets = useMemo(
-    () => (scanSummary?.targets ?? []).filter((x) => x.tier === 2),
-    [scanSummary]
-  );
+
+  const inspectedTarget = useMemo(() => {
+    if (!scanSummary) return null;
+    return (
+      scanSummary.targets.find((x) => x.id === inspectedId) ??
+      filteredTargets[0] ??
+      scanSummary.targets[0] ??
+      null
+    );
+  }, [scanSummary, inspectedId, filteredTargets]);
 
   const toggleTarget = (item: ScanTargetResult) => {
     if (item.requiresAdmin) return;
@@ -89,10 +149,10 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
       next.add(item.id);
       if (item.id === 'downloads-installers' && scanSummary) {
         setSelectedDownloads(new Set(scanSummary.downloadInstallers.map((d) => d.name)));
-        setShowDownloadsList(true);
       }
     }
     setSelectedIds(next);
+    setInspectedId(item.id);
   };
 
   const toggleDownloadFile = (fileName: string) => {
@@ -118,25 +178,27 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
     return scanSummary.targets.filter((item) => selectedIds.has(item.id) && !item.requiresAdmin);
   }, [scanSummary, selectedIds]);
 
-  const selectedBytes = useMemo(() => {
-    if (!scanSummary) return 0;
-    let sum = 0;
+  const { immediateBytes, recycleBinBytes } = useMemo(() => {
+    if (!scanSummary) return { immediateBytes: 0, recycleBinBytes: 0 };
+    let direct = 0;
+    let recycled = 0;
     for (const item of selectedTargetsList) {
       if (item.id === 'downloads-installers') {
         for (const dl of scanSummary.downloadInstallers) {
-          if (selectedDownloads.has(dl.name)) sum += dl.bytes;
+          if (selectedDownloads.has(dl.name)) recycled += dl.bytes;
         }
       } else {
-        sum += item.bytes;
+        direct += item.bytes;
       }
     }
-    return sum;
+    return { immediateBytes: direct, recycleBinBytes: recycled };
   }, [scanSummary, selectedTargetsList, selectedDownloads]);
 
   const selectAllTier1 = () => {
+    if (!scanSummary) return;
     const next = new Set(selectedIds);
-    for (const item of tier1Targets) {
-      if (!item.requiresAdmin && item.bytes > 0) next.add(item.id);
+    for (const item of scanSummary.targets) {
+      if (item.tier === 1 && !item.requiresAdmin && item.bytes > 0) next.add(item.id);
     }
     setSelectedIds(next);
   };
@@ -155,183 +217,96 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
     });
   };
 
-  const renderCard = (item: ScanTargetResult) => {
-    const checked = selectedIds.has(item.id);
-    const label = lang === 'id' ? item.labelId : item.labelEn;
-    const desc = lang === 'id' ? item.descriptionId : item.descriptionEn;
-    const impact = lang === 'id' ? item.impactId : item.impactEn;
-    const isDownloads = item.id === 'downloads-installers';
-
-    return (
-      <div
-        key={item.id}
-        className={`rounded-2xl border p-4 transition-colors ${
-          checked
-            ? 'border-teal-500/60 bg-teal-50/40 dark:bg-teal-950/20'
-            : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
-        }`}
-      >
-        <div className="flex items-start gap-3.5">
-          {!item.requiresAdmin ? (
-            <input
-              type="checkbox"
-              aria-label={label}
-              checked={checked}
-              onChange={() => toggleTarget(item)}
-              disabled={item.bytes === 0 && item.deleteMode !== 'command'}
-              className="mt-1 w-4 h-4 accent-teal-600 rounded cursor-pointer disabled:opacity-40"
-            />
-          ) : (
-            <KeyRound className="w-4 h-4 mt-1 text-amber-600 shrink-0" />
-          )}
-
-          <div className="flex-1 min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="font-semibold text-sm">{label}</span>
-                {item.requiresAdmin && (
-                  <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                    {t.adminBadge}
-                  </span>
-                )}
-                {item.deleteMode === 'recycle-bin' && (
-                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/12 text-sky-700 dark:text-sky-300">
-                    <Recycle className="w-3 h-3" />
-                    {t.recycleBinNote}
-                  </span>
-                )}
-              </div>
-
-              <div className="text-right shrink-0">
-                <span className="font-mono tabular-nums font-bold text-sm">
-                  {formatBytes(item.bytes)}
-                </span>
-                {item.fileCount > 0 && (
-                  <span className="ml-2 text-xs font-mono text-[var(--ink-secondary)]">
-                    ({item.fileCount.toLocaleString()} {t.filesUnit})
-                  </span>
-                )}
-              </div>
-            </div>
-
-            <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">{desc}</p>
-            <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">{impact}</p>
-
-            {item.requiresAdmin && item.bytes > 0 && (
-              <div className="pt-1.5">
-                <button
-                  type="button"
-                  onClick={() => onQueueAdminTarget(item.id)}
-                  className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-amber-400/70 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition-colors cursor-pointer"
-                >
-                  {t.queueAdminBtn}
-                </button>
-              </div>
-            )}
-
-            {isDownloads && scanSummary && scanSummary.downloadInstallers.length > 0 && (
-              <div className="pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowDownloadsList((v) => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                >
-                  {showDownloadsList ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                  <span>
-                    {selectedDownloads.size}/{scanSummary.downloadInstallers.length} installer (.exe/.msi)
-                  </span>
-                </button>
-
-                {showDownloadsList && (
-                  <div className="mt-2 max-h-52 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] divide-y divide-[var(--border-subtle)]">
-                    {scanSummary.downloadInstallers.map((dl) => (
-                      <label
-                        key={dl.name}
-                        className="flex items-center justify-between gap-3 px-3 py-2 text-xs hover:bg-[var(--bg-surface)] cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={selectedDownloads.has(dl.name)}
-                            onChange={() => toggleDownloadFile(dl.name)}
-                            className="accent-teal-600"
-                          />
-                          <span className="font-mono truncate">{dl.name}</span>
-                        </span>
-                        <span className="font-mono tabular-nums text-[var(--ink-secondary)] shrink-0">
-                          {formatBytes(dl.bytes)}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-    );
+  const categoryDotColor = (item: ScanTargetResult) => {
+    if (item.tier === 2) return '#fbbf24';
+    if (item.category === 'browser') return '#38bdf8';
+    if (item.category === 'developer') return '#a78bfa';
+    return '#34d399';
   };
 
   return (
-    <div className="space-y-6 pb-20">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+    <div className="space-y-4 pb-24 cud-animate-in">
+      {/* Header Row */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">{t.cleanerTitle}</h1>
-          <p className="text-sm text-[var(--ink-secondary)] mt-1">{t.cleanerSubtitle}</p>
+          <h1 className="text-xl font-semibold tracking-tight">{t.cleanerTitle}</h1>
+          <p className="text-xs text-[var(--ink-secondary)] mt-0.5">{t.cleanerSubtitle}</p>
         </div>
         <button
           type="button"
           onClick={onScan}
           disabled={scanning}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold shadow-sm shadow-teal-600/20 transition-colors cursor-pointer disabled:opacity-60"
+          className="cud-cta inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-60"
         >
-          <Search className={`w-4 h-4 ${scanning ? 'animate-spin' : ''}`} />
+          <Search className={`w-3.5 h-3.5 ${scanning ? 'animate-spin' : ''}`} />
           <span>{scanning ? t.scanning : t.scanNow}</span>
         </button>
       </div>
 
-      {/* Dry-Run Notice Banner */}
+      {/* Interactive Storage Ribbon */}
+      <StorageRibbon
+        lang={lang}
+        drive={primaryDrive}
+        scanSummary={scanSummary}
+        activeFilter={ribbonFilter}
+        onSelectSegment={(seg) => {
+          setRibbonFilter(seg);
+          setFilterTab('all');
+        }}
+      />
+
+      {/* Dry-Run Banner */}
       {dryRun && (
-        <div className="flex items-start gap-3 p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/35 border border-amber-300/80 dark:border-amber-800/60 text-amber-950 dark:text-amber-200">
-          <FlaskConical className="w-5 h-5 shrink-0 mt-0.5 text-amber-600" />
-          <div className="text-sm">
-            <div className="font-semibold">{t.dryRunBannerTitle}</div>
-            <div className="text-xs opacity-90 mt-0.5">{t.dryRunBannerDesc}</div>
+        <div
+          className="flex items-center gap-3 px-4 py-3 rounded-xl text-xs"
+          style={{
+            background: 'var(--tier-review-soft)',
+            border: '1px solid var(--tier-review)',
+            color: 'var(--tier-review)',
+          }}
+        >
+          <FlaskConical className="w-4 h-4 shrink-0" />
+          <div>
+            <strong className="font-semibold">{t.dryRunBannerTitle}</strong> — {t.dryRunBannerDesc}
           </div>
         </div>
       )}
 
-      {/* Result Banner */}
+      {/* Cleanup Result Strip */}
       {cleanResult && (
-        <div className="rounded-2xl border border-emerald-300 dark:border-emerald-800/60 bg-emerald-50/90 dark:bg-emerald-950/30 p-5 space-y-3">
-          <div className="flex items-center gap-2.5 text-emerald-900 dark:text-emerald-200 font-bold">
-            <CheckCircle2 className="w-5 h-5 text-emerald-600" />
+        <div
+          className="rounded-xl p-4 space-y-3 cud-animate-in"
+          style={{
+            background: 'var(--tier-safe-soft)',
+            border: '1px solid var(--tier-safe)',
+          }}
+        >
+          <div className="flex items-center gap-2 text-sm font-semibold text-[var(--tier-safe)]">
+            <CheckCircle2 className="w-4 h-4" />
             <span>{cleanResult.dryRun ? t.resultSimTitle : t.resultTitle}</span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-            <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/50">
-              <div className="text-[var(--ink-secondary)]">{t.resultFreed}</div>
-              <div className="text-lg font-bold font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+            <div className="rounded-lg p-2.5 bg-[var(--bg-surface)] border">
+              <div className="text-[var(--ink-muted)]">{t.resultFreed}</div>
+              <div className="text-base font-bold font-mono tabular-nums text-[var(--tier-safe)] mt-0.5">
                 {formatBytes(cleanResult.totalFreedBytes)}
               </div>
             </div>
-            <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/50">
-              <div className="text-[var(--ink-secondary)]">{t.resultDeleted}</div>
-              <div className="text-lg font-bold font-mono tabular-nums">
+            <div className="rounded-lg p-2.5 bg-[var(--bg-surface)] border">
+              <div className="text-[var(--ink-muted)]">{t.resultDeleted}</div>
+              <div className="text-base font-bold font-mono tabular-nums mt-0.5">
                 {cleanResult.totalDeletedFiles.toLocaleString()}
               </div>
             </div>
-            <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/50">
-              <div className="text-[var(--ink-secondary)]">{t.resultSkipped}</div>
-              <div className="text-lg font-bold font-mono tabular-nums">
+            <div className="rounded-lg p-2.5 bg-[var(--bg-surface)] border">
+              <div className="text-[var(--ink-muted)]">{t.resultSkipped}</div>
+              <div className="text-base font-bold font-mono tabular-nums mt-0.5">
                 {cleanResult.totalSkippedFiles.toLocaleString()}
               </div>
             </div>
-            <div className="p-3 rounded-xl bg-white/80 dark:bg-slate-900/50">
-              <div className="text-[var(--ink-secondary)]">{t.resultRecycled}</div>
-              <div className="text-lg font-bold font-mono tabular-nums">
+            <div className="rounded-lg p-2.5 bg-[var(--bg-surface)] border">
+              <div className="text-[var(--ink-muted)]">{t.resultRecycled}</div>
+              <div className="text-base font-bold font-mono tabular-nums mt-0.5">
                 {cleanResult.recycledCount}
                 {cleanResult.recycledBytes > 0 ? ` (${formatBytes(cleanResult.recycledBytes)})` : ''}
               </div>
@@ -340,147 +315,498 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
         </div>
       )}
 
-      {/* Empty State Before First Scan */}
+      {/* Main Split Master-Detail Workspace */}
       {!scanSummary ? (
-        <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] p-10 text-center space-y-3">
-          <div className="w-12 h-12 rounded-2xl bg-teal-600/12 text-teal-600 mx-auto flex items-center justify-center">
-            <Search className="w-6 h-6" />
+        <div className="cud-panel rounded-xl p-10 text-center space-y-3">
+          <div
+            className="w-11 h-11 rounded-xl mx-auto flex items-center justify-center"
+            style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border-strong)' }}
+          >
+            <Search className="w-5 h-5 text-[var(--ink-secondary)]" />
           </div>
           <h2 className="text-base font-semibold">{t.emptyPromptTitle}</h2>
-          <p className="text-sm text-[var(--ink-secondary)] max-w-md mx-auto">{t.emptyPromptDesc}</p>
+          <p className="text-xs text-[var(--ink-secondary)] max-w-md mx-auto leading-relaxed">
+            {t.emptyPromptDesc}
+          </p>
           <button
             type="button"
             onClick={onScan}
             disabled={scanning}
-            className="mt-2 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold cursor-pointer"
+            className="cud-cta mt-1 inline-flex items-center gap-2 px-5 py-2.5 rounded-lg text-xs font-semibold cursor-pointer"
           >
-            <Search className="w-4 h-4" />
+            <Search className="w-3.5 h-3.5" />
             <span>{scanning ? t.scanning : t.scanNow}</span>
           </button>
         </div>
       ) : (
-        <>
-          {/* Quick Selection Toolbar */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3">
-            <div className="flex items-center gap-3 text-xs">
-              <button
-                type="button"
-                onClick={selectAllTier1}
-                className="font-semibold text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-              >
-                {t.selectAllSafe}
-              </button>
-              <span className="text-[var(--border-subtle)]">|</span>
-              <button
-                type="button"
-                onClick={clearAllSelection}
-                className="text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
-              >
-                {t.clearSelection}
-              </button>
-            </div>
-            <div className="flex items-center gap-3">
-              <div className="text-xs text-[var(--ink-secondary)]">
-                {t.selectedSummary}:{' '}
-                <strong className="font-mono tabular-nums text-sm text-[var(--ink-primary)]">
-                  {formatBytes(selectedBytes)}
-                </strong>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* LEFT PANE: Dense Size-Sorted Master List */}
+          <div className="lg:col-span-7 cud-panel rounded-xl overflow-hidden flex flex-col">
+            {/* Filter & Search Bar */}
+            <div className="p-3 border-b space-y-2.5 bg-[var(--bg-rail)]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  {(
+                    [
+                      ['all', t.filterAll],
+                      ['tier1', t.filterTier1],
+                      ['tier2', t.filterTier2],
+                      ['admin', t.filterAdmin],
+                    ] as Array<[FilterTab, string]>
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setFilterTab(id);
+                        setRibbonFilter('all');
+                      }}
+                      className="px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer"
+                      style={{
+                        background: filterTab === id && ribbonFilter === 'all' ? 'var(--bg-elevated)' : 'transparent',
+                        color: filterTab === id && ribbonFilter === 'all' ? 'var(--ink-primary)' : 'var(--ink-muted)',
+                        border:
+                          filterTab === id && ribbonFilter === 'all'
+                            ? '1px solid var(--border-strong)'
+                            : '1px solid transparent',
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={selectAllTier1}
+                    className="text-[var(--tier-safe)] hover:underline font-medium cursor-pointer"
+                  >
+                    {t.selectAllSafe}
+                  </button>
+                  <span className="text-[var(--border-strong)]">·</span>
+                  <button
+                    type="button"
+                    onClick={clearAllSelection}
+                    className="text-[var(--ink-muted)] hover:text-[var(--ink-primary)] cursor-pointer"
+                  >
+                    {t.clearSelection}
+                  </button>
+                </div>
               </div>
-              <button
-                type="button"
-                disabled={cleaning || selectedTargetsList.length === 0}
-                onClick={() => setConfirmOpen(true)}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-40 text-white text-sm font-semibold cursor-pointer transition-colors"
+
+              <div
+                className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg"
+                style={{ background: 'var(--bg-inset)', border: '1px solid var(--border-hairline)' }}
               >
-                {dryRun ? <FlaskConical className="w-4 h-4" /> : <Trash2 className="w-4 h-4" />}
-                <span>{cleaning ? t.cleaning : dryRun ? t.simulateCta : t.cleanCta}</span>
-              </button>
+                <Search className="w-3.5 h-3.5 text-[var(--ink-muted)] shrink-0" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder={t.filterSearchPlaceholder}
+                  className="w-full bg-transparent text-xs text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            {/* Rows */}
+            <div className="divide-y max-h-[500px] overflow-y-auto">
+              {filteredTargets.map((item) => {
+                const checked = selectedIds.has(item.id);
+                const isInspected = inspectedTarget?.id === item.id;
+                const label = lang === 'id' ? item.labelId : item.labelEn;
+                const barPct = item.bytes > 0 ? Math.max(3, (item.bytes / maxTargetBytes) * 100) : 0;
+
+                return (
+                  <div
+                    key={item.id}
+                    onClick={() => setInspectedId(item.id)}
+                    className="px-3.5 py-2.5 flex items-center gap-3 cursor-pointer transition-colors"
+                    style={{
+                      background: isInspected ? 'var(--bg-elevated)' : 'transparent',
+                    }}
+                  >
+                    {!item.requiresAdmin ? (
+                      <input
+                        type="checkbox"
+                        aria-label={label}
+                        checked={checked}
+                        disabled={item.bytes === 0 && item.deleteMode !== 'command'}
+                        onClick={(e) => e.stopPropagation()}
+                        onChange={() => toggleTarget(item)}
+                        className="w-3.5 h-3.5 rounded accent-emerald-500 cursor-pointer disabled:opacity-35 shrink-0"
+                      />
+                    ) : (
+                      <KeyRound className="w-3.5 h-3.5 text-[var(--tier-review)] shrink-0" />
+                    )}
+
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: categoryDotColor(item) }}
+                    />
+
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-medium truncate">{label}</span>
+                        <span
+                          className="font-mono text-xs tabular-nums font-semibold shrink-0"
+                          style={{
+                            color:
+                              item.bytes === 0
+                                ? 'var(--ink-muted)'
+                                : item.tier === 1
+                                  ? 'var(--ink-primary)'
+                                  : 'var(--tier-review)',
+                          }}
+                        >
+                          {formatBytes(item.bytes)}
+                        </span>
+                      </div>
+
+                      <div className="mt-1.5 flex items-center justify-between gap-3">
+                        <div className="flex-1 h-1 rounded-full bg-[var(--bg-inset)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${barPct}%`,
+                              backgroundColor: categoryDotColor(item),
+                              opacity: checked ? 1 : 0.45,
+                            }}
+                          />
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0 text-[10.5px] font-mono text-[var(--ink-muted)]">
+                          {item.deleteMode === 'recycle-bin' && (
+                            <span className="text-sky-400">{t.recycleBinNote}</span>
+                          )}
+                          {item.requiresAdmin && (
+                            <span className="text-[var(--tier-review)]">{t.adminBadge}</span>
+                          )}
+                          {item.fileCount > 0 && (
+                            <span>
+                              {item.fileCount.toLocaleString()} {t.filesUnit}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
-          {/* Tier 1 Section */}
-          <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldCheck className="w-5 h-5 text-emerald-600" />
-                <h2 className="text-base font-bold">{t.tier1Title}</h2>
-                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
-                  {t.tier1Badge}
-                </span>
-              </div>
-              <span className="font-mono text-sm font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-                {formatBytes(scanSummary.totalTier1Bytes)}
-              </span>
-            </div>
-            <div className="grid grid-cols-1 gap-3">{tier1Targets.map(renderCard)}</div>
-          </section>
+          {/* RIGHT PANE: Safety & Path Inspector */}
+          <div className="lg:col-span-5 space-y-3">
+            <div className="cud-panel rounded-xl p-5 space-y-4">
+              {inspectedTarget ? (
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
+                      style={{
+                        background:
+                          inspectedTarget.tier === 1
+                            ? 'var(--tier-safe-soft)'
+                            : 'var(--tier-review-soft)',
+                        color:
+                          inspectedTarget.tier === 1
+                            ? 'var(--tier-safe)'
+                            : 'var(--tier-review)',
+                      }}
+                    >
+                      {inspectedTarget.tier === 1 ? (
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                      ) : (
+                        <ShieldAlert className="w-3.5 h-3.5" />
+                      )}
+                      {inspectedTarget.tier === 1 ? t.tier1Badge : t.tier2Badge}
+                    </span>
 
-          {/* Tier 2 Section */}
-          <section className="space-y-3 pt-2">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <ShieldAlert className="w-5 h-5 text-amber-600" />
-                <h2 className="text-base font-bold">{t.tier2Title}</h2>
-                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-500/12 text-amber-700 dark:text-amber-300">
-                  {t.tier2Badge}
-                </span>
-              </div>
-              <span className="font-mono text-sm font-semibold tabular-nums text-amber-700 dark:text-amber-400">
-                {formatBytes(scanSummary.totalTier2Bytes)}
-              </span>
+                    <span className="font-mono text-sm font-bold tabular-nums">
+                      {formatBytes(inspectedTarget.bytes)}
+                    </span>
+                  </div>
+
+                  <div>
+                    <h3 className="text-base font-semibold">
+                      {lang === 'id' ? inspectedTarget.labelId : inspectedTarget.labelEn}
+                    </h3>
+                    <div className="mt-2.5 space-y-2.5 text-xs">
+                      <div>
+                        <div className="text-[var(--ink-muted)] font-medium mb-0.5">
+                          {t.inspectorWhatIsIt}
+                        </div>
+                        <p className="text-[var(--ink-secondary)] leading-relaxed">
+                          {lang === 'id'
+                            ? inspectedTarget.descriptionId
+                            : inspectedTarget.descriptionEn}
+                        </p>
+                      </div>
+                      <div>
+                        <div className="text-[var(--ink-muted)] font-medium mb-0.5">
+                          {t.inspectorImpact}
+                        </div>
+                        <p className="text-[var(--tier-safe)] leading-relaxed font-medium">
+                          {lang === 'id' ? inspectedTarget.impactId : inspectedTarget.impactEn}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Paths box */}
+                  {inspectedTarget.paths.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-medium text-[var(--ink-muted)]">
+                        {t.inspectorPaths}
+                      </div>
+                      <div
+                        className="rounded-lg p-2.5 max-h-28 overflow-y-auto space-y-1 font-mono text-[11px] text-[var(--ink-secondary)]"
+                        style={{
+                          background: 'var(--bg-inset)',
+                          border: '1px solid var(--border-hairline)',
+                        }}
+                      >
+                        {inspectedTarget.paths.map((p) => (
+                          <div key={p} className="truncate" title={p}>
+                            {p}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Admin Queue Action (keeps user in Cleaner tab!) */}
+                  {inspectedTarget.requiresAdmin && inspectedTarget.bytes > 0 && (
+                    <div className="pt-1 flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onQueueAdminTarget(inspectedTarget.id);
+                          setQueuedNoticeId(inspectedTarget.id);
+                        }}
+                        className="cud-btn-secondary inline-flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 text-[var(--tier-review)]" />
+                        <span>{t.queueAdminBtn}</span>
+                      </button>
+                      {queuedNoticeId === inspectedTarget.id && (
+                        <span className="text-[11px] text-[var(--tier-safe)] font-medium">
+                          ✓ {t.queuedBadge}
+                        </span>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Per-file Downloads Installer Selector inside Inspector */}
+                  {inspectedTarget.id === 'downloads-installers' &&
+                    scanSummary.downloadInstallers.length > 0 && (
+                      <div className="space-y-2 pt-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="inline-flex items-center gap-1.5 font-medium text-sky-400">
+                            <Recycle className="w-3.5 h-3.5" />
+                            {selectedDownloads.size}/{scanSummary.downloadInstallers.length} (.exe/.msi)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (selectedDownloads.size === scanSummary.downloadInstallers.length) {
+                                setSelectedDownloads(new Set());
+                                const next = new Set(selectedIds);
+                                next.delete('downloads-installers');
+                                setSelectedIds(next);
+                              } else {
+                                setSelectedDownloads(
+                                  new Set(scanSummary.downloadInstallers.map((d) => d.name))
+                                );
+                                const next = new Set(selectedIds);
+                                next.add('downloads-installers');
+                                setSelectedIds(next);
+                              }
+                            }}
+                            className="text-[11px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
+                          >
+                            {selectedDownloads.size === scanSummary.downloadInstallers.length
+                              ? t.clearSelection
+                              : t.filterAll}
+                          </button>
+                        </div>
+
+                        <div
+                          className="max-h-48 overflow-y-auto rounded-lg divide-y"
+                          style={{
+                            background: 'var(--bg-inset)',
+                            border: '1px solid var(--border-hairline)',
+                          }}
+                        >
+                          {scanSummary.downloadInstallers.map((dl) => (
+                            <label
+                              key={dl.name}
+                              className="flex items-center justify-between gap-2.5 px-2.5 py-2 text-[11.5px] hover:bg-[var(--bg-elevated)] cursor-pointer"
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedDownloads.has(dl.name)}
+                                  onChange={() => toggleDownloadFile(dl.name)}
+                                  className="accent-amber-500"
+                                />
+                                <span className="font-mono truncate">{dl.name}</span>
+                              </span>
+                              <span className="font-mono tabular-nums text-[var(--ink-muted)] shrink-0">
+                                {formatBytes(dl.bytes)}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                </>
+              ) : (
+                <p className="text-xs text-[var(--ink-muted)]">{t.inspectorSelectPrompt}</p>
+              )}
             </div>
-            <div className="grid grid-cols-1 gap-3">{tier2Targets.map(renderCard)}</div>
-          </section>
-        </>
+
+            {/* Compact Tier 3 Vault Reassurance Card */}
+            <div className="cud-panel rounded-xl overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setShowProtected((v) => !v)}
+                className="w-full px-4 py-3 flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--bg-elevated)] transition-colors"
+              >
+                <span className="flex items-center gap-2 text-xs font-semibold text-[var(--tier-locked)]">
+                  <FolderLock className="w-4 h-4 shrink-0" />
+                  <span>
+                    {t.tier3Button} ({protectedZones.length})
+                  </span>
+                </span>
+                {showProtected ? (
+                  <ChevronUp className="w-4 h-4 text-[var(--ink-muted)]" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-[var(--ink-muted)]" />
+                )}
+              </button>
+
+              {showProtected && (
+                <div className="px-4 pb-4 pt-1 border-t space-y-2 text-xs">
+                  <p className="text-[11.5px] text-[var(--ink-secondary)]">{t.tier3Desc}</p>
+                  <div className="space-y-1.5">
+                    {protectedZones.map((zone) => (
+                      <div
+                        key={zone.id}
+                        className="flex items-start gap-2 p-2 rounded-lg"
+                        style={{
+                          background: 'var(--bg-inset)',
+                          border: '1px solid var(--border-hairline)',
+                        }}
+                      >
+                        <Lock className="w-3 h-3 mt-0.5 text-[var(--tier-locked)] shrink-0" />
+                        <div className="min-w-0">
+                          <div className="font-medium text-[var(--ink-primary)] text-[11.5px]">
+                            {lang === 'id' ? zone.labelId : zone.labelEn}
+                          </div>
+                          <div className="font-mono text-[10.5px] text-[var(--ink-muted)] truncate">
+                            {zone.path}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
-      {/* Tier 3 Protected Zones Panel (Always visible reassurance) */}
-      <section className="rounded-2xl border border-rose-200/80 dark:border-rose-900/50 bg-rose-50/50 dark:bg-rose-950/20 p-5 space-y-3">
-        <div className="flex items-center gap-2 text-rose-800 dark:text-rose-300">
-          <Lock className="w-4 h-4" />
-          <h2 className="text-sm font-bold">{t.tier3Title}</h2>
-        </div>
-        <p className="text-xs text-rose-900/80 dark:text-rose-200/80">{t.tier3Desc}</p>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-          {protectedZones.map((zone) => (
-            <div
-              key={zone.id}
-              className="flex items-start gap-2 p-2.5 rounded-xl bg-white/80 dark:bg-slate-900/50 border border-rose-200/60 dark:border-rose-900/40 text-xs"
-            >
-              <Lock className="w-3.5 h-3.5 mt-0.5 text-rose-600 shrink-0" />
-              <div className="min-w-0">
-                <div className="font-semibold text-[var(--ink-primary)]">
-                  {lang === 'id' ? zone.labelId : zone.labelEn}
-                </div>
-                <div className="font-mono text-[11px] text-[var(--ink-secondary)] truncate">
-                  {zone.path}
-                </div>
+      {/* DaisyDisk-Inspired Bottom Collector Dock */}
+      {scanSummary && (
+        <div className="fixed bottom-4 left-4 right-4 md:left-[264px] z-30 max-w-6xl mx-auto">
+          <div
+            className="rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 backdrop-blur-md"
+            style={{
+              background: 'color-mix(in srgb, var(--bg-surface) 92%, transparent)',
+              border: '1px solid var(--border-strong)',
+              boxShadow: '0 16px 40px rgba(0,0,0,0.4), var(--specular-top)',
+            }}
+          >
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs">
+              <div>
+                <span className="text-[var(--ink-muted)]">{t.selectedSummary}: </span>
+                <strong className="font-mono tabular-nums text-sm text-[var(--tier-safe)]">
+                  {formatBytes(immediateBytes)}
+                </strong>
               </div>
+              {recycleBinBytes > 0 && (
+                <div>
+                  <span className="text-[var(--ink-muted)]">{t.recycledSummary}: </span>
+                  <strong className="font-mono tabular-nums text-sm text-[var(--tier-review)]">
+                    {formatBytes(recycleBinBytes)}
+                  </strong>
+                </div>
+              )}
+              <span className="font-mono text-[11px] text-[var(--ink-muted)]">
+                ({selectedTargetsList.length})
+              </span>
             </div>
-          ))}
-        </div>
-      </section>
 
-      {/* Explicit Confirmation Modal */}
+            <button
+              type="button"
+              disabled={cleaning || selectedTargetsList.length === 0}
+              onClick={() => setConfirmOpen(true)}
+              className="cud-cta inline-flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer disabled:opacity-35"
+            >
+              {dryRun ? <FlaskConical className="w-3.5 h-3.5" /> : <Trash2 className="w-3.5 h-3.5" />}
+              <span>{cleaning ? t.cleaning : dryRun ? t.simulateCta : t.cleanCta}</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Precision Confirmation Dialog */}
       {confirmOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+          aria-labelledby="cud-confirm-title"
+          className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setConfirmOpen(false)}
         >
-          <div className="w-full max-w-lg rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 shadow-xl space-y-4">
-            <h3 className="text-lg font-bold">{dryRun ? t.modalSimTitle : t.modalTitle}</h3>
-            <p className="text-sm text-[var(--ink-secondary)]">{t.modalDesc}</p>
+          <div
+            className="w-full max-w-lg rounded-2xl p-6 space-y-4 cud-animate-in"
+            style={{
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-strong)',
+              boxShadow: '0 24px 64px rgba(0,0,0,0.6), var(--specular-top)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 id="cud-confirm-title" className="text-base font-semibold">
+                {dryRun ? t.modalSimTitle : t.modalTitle}
+              </h3>
+              <span className="cud-kbd">ESC</span>
+            </div>
+            <p className="text-xs text-[var(--ink-secondary)]">{t.modalDesc}</p>
 
-            <ul className="max-h-52 overflow-y-auto divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
+            <ul
+              className="max-h-52 overflow-y-auto divide-y rounded-xl"
+              style={{
+                background: 'var(--bg-inset)',
+                border: '1px solid var(--border-hairline)',
+              }}
+            >
               {selectedTargetsList.map((item) => (
-                <li key={item.id} className="px-3.5 py-2.5 flex items-center justify-between text-xs gap-2">
+                <li
+                  key={item.id}
+                  className="px-3.5 py-2.5 flex items-center justify-between text-xs gap-2"
+                >
                   <span className="font-medium truncate">
                     {lang === 'id' ? item.labelId : item.labelEn}
                   </span>
                   <span className="font-mono tabular-nums font-semibold shrink-0">
                     {item.id === 'downloads-installers'
-                      ? `${selectedDownloads.size} file`
+                      ? `${selectedDownloads.size} ${t.filesUnit} (${formatBytes(recycleBinBytes)})`
                       : formatBytes(item.bytes)}
                   </span>
                 </li>
@@ -488,30 +814,36 @@ export const CleanerTab: React.FC<CleanerTabProps> = ({
             </ul>
 
             {selectedIds.has('downloads-installers') && (
-              <p className="text-xs p-3 rounded-xl bg-sky-50 dark:bg-sky-950/40 text-sky-900 dark:text-sky-200">
+              <p
+                className="text-xs p-3 rounded-xl"
+                style={{
+                  background: 'var(--tier-review-soft)',
+                  color: 'var(--tier-review)',
+                }}
+              >
                 {t.modalRecycleWarning}
               </p>
             )}
 
-            <div className="flex items-center justify-between pt-2 border-t border-[var(--border-subtle)]">
-              <div className="text-sm">
-                Total:{' '}
-                <strong className="font-mono tabular-nums text-teal-700 dark:text-teal-400">
-                  {formatBytes(selectedBytes)}
+            <div className="flex items-center justify-between pt-3 border-t">
+              <div className="text-xs text-[var(--ink-secondary)]">
+                {t.selectedSummary}:{' '}
+                <strong className="font-mono tabular-nums text-sm text-[var(--tier-safe)]">
+                  {formatBytes(immediateBytes)}
                 </strong>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={() => setConfirmOpen(false)}
-                  className="px-4 py-2 rounded-xl border border-[var(--border-subtle)] text-sm font-medium hover:bg-[var(--bg-subtle)] cursor-pointer"
+                  className="cud-btn-secondary px-3.5 py-2 rounded-lg text-xs font-medium cursor-pointer"
                 >
                   {t.modalCancel}
                 </button>
                 <button
                   type="button"
                   onClick={handleConfirmClean}
-                  className="px-4 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-sm font-semibold cursor-pointer"
+                  className="cud-cta px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
                 >
                   {t.modalConfirm}
                 </button>

@@ -13,69 +13,94 @@ export const HistoryTab: React.FC<HistoryTabProps> = ({ lang, entries }) => {
   const t = getText(lang);
   const realEntries = entries.filter((e) => !e.dryRun);
   const totalReclaimed = realEntries.reduce((sum, e) => sum + e.totalFreedBytes, 0);
+  const maxEntryBytes = Math.max(1, ...entries.map((e) => e.totalFreedBytes));
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 cud-animate-in">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight">{t.historyTitle}</h1>
-        <p className="text-sm text-[var(--ink-secondary)] mt-1">{t.historySubtitle}</p>
+        <h1 className="text-xl font-semibold tracking-tight">{t.historyTitle}</h1>
+        <p className="text-xs text-[var(--ink-secondary)] mt-0.5">{t.historySubtitle}</p>
       </div>
 
-      {/* Summary KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-          <div className="text-xs font-medium text-[var(--ink-secondary)]">{t.totalReclaimedAllTime}</div>
-          <div className="text-3xl font-bold font-mono tabular-nums text-teal-700 dark:text-teal-400 mt-1">
+      {/* Compact Metrics Strip */}
+      <div className="cud-panel rounded-xl grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x">
+        <div className="p-4">
+          <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-mono">
+            {t.totalReclaimedAllTime}
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums text-[var(--tier-safe)] mt-1">
             {formatBytes(totalReclaimed)}
           </div>
         </div>
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5">
-          <div className="text-xs font-medium text-[var(--ink-secondary)]">{t.totalSessions}</div>
-          <div className="text-3xl font-bold font-mono tabular-nums mt-1">{entries.length}</div>
+        <div className="p-4">
+          <div className="text-[11px] uppercase tracking-wider text-[var(--ink-muted)] font-mono">
+            {t.totalSessions}
+          </div>
+          <div className="text-2xl font-bold font-mono tabular-nums mt-1">{entries.length}</div>
         </div>
       </div>
 
-      {/* History List */}
       {entries.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)] p-10 text-center space-y-2">
-          <HistoryIcon className="w-8 h-8 text-[var(--ink-secondary)] mx-auto opacity-60" />
-          <p className="text-sm text-[var(--ink-secondary)]">{t.historyEmpty}</p>
+        <div className="cud-panel rounded-xl p-10 text-center space-y-2">
+          <HistoryIcon className="w-7 h-7 text-[var(--ink-muted)] mx-auto" />
+          <p className="text-xs text-[var(--ink-secondary)]">{t.historyEmpty}</p>
         </div>
       ) : (
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] divide-y divide-[var(--border-subtle)]">
-          {entries.map((entry) => (
-            <div key={entry.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="space-y-1">
-                <div className="flex items-center gap-2">
-                  {entry.dryRun ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/12 text-amber-700 dark:text-amber-300">
-                      <FlaskConical className="w-3 h-3" />
-                      {t.simBadge}
+        <div className="cud-panel rounded-xl divide-y overflow-hidden">
+          {entries.map((entry) => {
+            const pct = Math.max(4, (entry.totalFreedBytes / maxEntryBytes) * 100);
+            return (
+              <div
+                key={entry.id}
+                className="px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-[var(--bg-elevated)]/60 transition-colors"
+              >
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10.5px] font-semibold"
+                      style={{
+                        background: entry.dryRun
+                          ? 'var(--tier-review-soft)'
+                          : 'var(--tier-safe-soft)',
+                        color: entry.dryRun ? 'var(--tier-review)' : 'var(--tier-safe)',
+                      }}
+                    >
+                      {entry.dryRun ? (
+                        <FlaskConical className="w-3 h-3" />
+                      ) : (
+                        <CheckCircle2 className="w-3 h-3" />
+                      )}
+                      {entry.dryRun ? t.simBadge : t.realBadge}
                     </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/12 text-emerald-700 dark:text-emerald-300">
-                      <CheckCircle2 className="w-3 h-3" />
-                      {t.realBadge}
+                    <span className="text-xs text-[var(--ink-secondary)]">
+                      {formatDateTime(entry.timestamp, lang)}
                     </span>
-                  )}
-                  <span className="text-xs text-[var(--ink-secondary)]">
-                    {formatDateTime(entry.timestamp, lang)}
-                  </span>
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--ink-muted)] truncate">
+                    {entry.targetIds.join(', ')}
+                  </div>
+                  <div className="h-1 w-44 rounded-full bg-[var(--bg-inset)] overflow-hidden">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${pct}%`,
+                        background: entry.dryRun ? 'var(--tier-review)' : 'var(--tier-safe)',
+                      }}
+                    />
+                  </div>
                 </div>
-                <div className="text-xs font-mono text-[var(--ink-secondary)]">
-                  {entry.targetIds.join(', ')}
+
+                <div className="text-left sm:text-right shrink-0">
+                  <div className="font-mono font-bold tabular-nums text-sm text-[var(--tier-safe)]">
+                    +{formatBytes(entry.totalFreedBytes)}
+                  </div>
+                  <div className="text-[11px] font-mono text-[var(--ink-muted)]">
+                    {entry.totalDeletedFiles.toLocaleString()} {t.filesUnit}
+                  </div>
                 </div>
               </div>
-              <div className="text-left sm:text-right shrink-0">
-                <div className="font-mono font-bold tabular-nums text-sm text-teal-700 dark:text-teal-400">
-                  +{formatBytes(entry.totalFreedBytes)}
-                </div>
-                <div className="text-[11px] font-mono text-[var(--ink-secondary)]">
-                  {entry.totalDeletedFiles.toLocaleString()} {t.filesUnit}
-                </div>
-              </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

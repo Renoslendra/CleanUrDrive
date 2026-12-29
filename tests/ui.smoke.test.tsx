@@ -3,11 +3,12 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { CleanerTab } from '../client/src/components/CleanerTab.js';
+import { CommandPalette } from '../client/src/components/CommandPalette.js';
 import type { ScanSummary } from '../shared/types.js';
 
 afterEach(() => cleanup());
 
-describe('CleanerTab safety UX', () => {
+describe('Clean Ur Drive v2.0 UI safety & desktop UX', () => {
   const sampleScan: ScanSummary = {
     scannedAt: '2026-12-29T14:00:00Z',
     durationMs: 420,
@@ -54,7 +55,7 @@ describe('CleanerTab safety UX', () => {
     ],
   };
 
-  it('requires explicit confirmation modal before invoking onClean and shows Dry-Run banner', () => {
+  it('requires explicit confirmation before invoking onClean, displays Dry-Run banner, and inspects target details in split pane', () => {
     const onClean = vi.fn();
 
     render(
@@ -66,6 +67,7 @@ describe('CleanerTab safety UX', () => {
         scanning={false}
         cleaning={false}
         cleanResult={null}
+        primaryDrive={null}
         protectedZones={[
           {
             id: 'docs',
@@ -81,14 +83,15 @@ describe('CleanerTab safety UX', () => {
     );
 
     expect(screen.getByText(/Mode Simulasi/i)).toBeInTheDocument();
-    expect(screen.getByText(/Zona Dilindungi/i)).toBeInTheDocument();
-    expect(screen.getByText('Dokumen Pribadi')).toBeInTheDocument();
+    // Clicking a target row updates the split-pane Detail Inspector
+    fireEvent.click(screen.getByText('Cache Paket npm (Node.js)'));
+    expect(screen.getByText('C:\\Users\\u\\AppData\\Local\\npm-cache')).toBeInTheDocument();
 
-    // Primary clean button must open confirmation modal first, NOT call onClean directly
+    // Primary clean button opens confirmation dialog first, NOT calling onClean directly
     fireEvent.click(screen.getByRole('button', { name: /Simulasikan Pembersihan/i }));
     expect(onClean).not.toHaveBeenCalled();
 
-    // Confirm inside modal
+    // Confirm inside dialog
     fireEvent.click(screen.getByRole('button', { name: /Ya, Lanjutkan/i }));
     expect(onClean).toHaveBeenCalledTimes(1);
     expect(onClean).toHaveBeenCalledWith({
@@ -108,6 +111,7 @@ describe('CleanerTab safety UX', () => {
         scanning={false}
         cleaning={false}
         cleanResult={null}
+        primaryDrive={null}
         protectedZones={[]}
         onScan={() => {}}
         onClean={() => {}}
@@ -115,7 +119,32 @@ describe('CleanerTab safety UX', () => {
       />
     );
 
-    expect(screen.getByText(/Safe to Clean/i)).toBeInTheDocument();
-    expect(screen.getByText(/npm Package Cache/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/npm Package Cache/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Tier 1 Safe/i)).toBeInTheDocument();
+  });
+
+  it('filters commands and triggers selected action in CommandPalette (Ctrl+K)', () => {
+    const onRun = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <CommandPalette
+        open={true}
+        lang="id"
+        onClose={onClose}
+        commands={[
+          { id: 'scan', label: 'Pindai Disk Sekarang', group: 'Aksi', shortcut: 'S', run: onRun },
+          { id: 'ram', label: 'Legakan RAM (Aman)', group: 'Aksi', shortcut: 'R', run: vi.fn() },
+        ]}
+      />
+    );
+
+    const input = screen.getByPlaceholderText(/Ketik perintah/i);
+    fireEvent.change(input, { target: { value: 'Pindai' } });
+    expect(screen.queryByText('Legakan RAM (Aman)')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Pindai Disk Sekarang'));
+    expect(onRun).toHaveBeenCalledTimes(1);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

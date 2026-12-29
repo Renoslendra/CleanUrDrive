@@ -3,47 +3,174 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+  --font-display: "Segoe UI Variable Display", "Inter", system-ui, -apple-system, sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, ui-monospace, monospace;
 }
 
 @layer base {
+  /* Precision Alabaster Light Theme */
   :root {
     color-scheme: light;
-    --bg-canvas: #f6f8fa;
+    --bg-canvas: #f5f6f8;
+    --bg-rail: #eceef2;
     --bg-surface: #ffffff;
-    --bg-subtle: #eef2f6;
-    --border-subtle: #e2e8f0;
-    --ink-primary: #0f172a;
-    --ink-secondary: #475569;
+    --bg-elevated: #f1f3f6;
+    --bg-inset: #f7f8fa;
+    --border-hairline: #dfe3ea;
+    --border-strong: #c8cfd9;
+    --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --ink-primary: #0e1116;
+    --ink-secondary: #4c5564;
+    --ink-muted: #768091;
+    --cta-bg: #111318;
+    --cta-bg-hover: #242934;
+    --cta-ink: #ffffff;
+    --tier-safe: #059669;
+    --tier-safe-soft: rgba(5, 150, 105, 0.11);
+    --tier-review: #d97706;
+    --tier-review-soft: rgba(217, 119, 6, 0.12);
+    --tier-locked: #e11d48;
+    --tier-locked-soft: rgba(225, 29, 72, 0.1);
+    --series-ram: #2563eb;
+    --series-dev: #7c3aed;
+    --selection-bg: rgba(37, 99, 235, 0.18);
   }
 
+  /* Obsidian Precision Studio Dark Theme (Default) */
   .dark {
     color-scheme: dark;
-    --bg-canvas: #0b1117;
-    --bg-surface: #121b24;
-    --bg-subtle: #182430;
-    --border-subtle: #1f2d3d;
-    --ink-primary: #f1f5f9;
-    --ink-secondary: #94a3b8;
+    --bg-canvas: #090a0d;
+    --bg-rail: #0d0f14;
+    --bg-surface: #12151c;
+    --bg-elevated: #191d27;
+    --bg-inset: #0a0c10;
+    --border-hairline: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.075);
+    --ink-primary: #f4f5f8;
+    --ink-secondary: #9ca3b2;
+    --ink-muted: #636a79;
+    --cta-bg: #f7f8fa;
+    --cta-bg-hover: #e4e7ee;
+    --cta-ink: #090a0d;
+    --tier-safe: #34d399;
+    --tier-safe-soft: rgba(52, 211, 153, 0.12);
+    --tier-review: #fbbf24;
+    --tier-review-soft: rgba(251, 191, 36, 0.12);
+    --tier-locked: #fb7185;
+    --tier-locked-soft: rgba(251, 113, 133, 0.12);
+    --series-ram: #60a5fa;
+    --series-dev: #a78bfa;
+    --selection-bg: rgba(96, 165, 250, 0.24);
+  }
+
+  * {
+    border-color: var(--border-hairline);
   }
 
   body {
     font-family: var(--font-sans);
+    font-feature-settings: "cv01", "ss03";
     background-color: var(--bg-canvas);
     color: var(--ink-primary);
     margin: 0;
+    overflow-x: hidden;
   }
 
   h1, h2, h3, h4 {
     font-family: var(--font-display);
-    letter-spacing: -0.02em;
+    letter-spacing: -0.024em;
+  }
+
+  ::selection {
+    background: var(--selection-bg);
+    color: var(--ink-primary);
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--series-ram);
+    outline-offset: 2px;
+  }
+
+  /* Custom precision desktop scrollbars */
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: var(--ink-muted);
+    background-clip: padding-box;
   }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.cud-panel {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--specular-top);
+}
+
+.cud-cta {
+  background: var(--cta-bg);
+  color: var(--cta-ink);
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), transform 110ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.cud-cta:hover:not(:disabled) {
+  background: var(--cta-bg-hover);
+}
+.cud-cta:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.cud-btn-secondary {
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--specular-top);
+  transition: background-color 150ms cubic-bezier(0.16, 1, 0.3, 1), border-color 150ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.cud-btn-secondary:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.cud-kbd {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--ink-secondary);
+  box-shadow: 0 1px 0 var(--border-hairline);
+}
+
+@keyframes cudFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.cud-animate-in {
+  animation: cudFadeUp 180ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {

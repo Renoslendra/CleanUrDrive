@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Clean Ur Drive — Perbandingan 3 Arah Desain Anti-AI-Slop</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: #0a0b0f;
+      color: #f1f5f9;
+      min-height: 100vh;
+    }
+    .mono { font-family: "Cascadia Mono", "JetBrains Mono", Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .topbar {
+      position: sticky; top: 0; z-index: 50;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 14px 24px;
+      background: rgba(10, 11, 15, 0.92);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid rgba(255,255,255,0.08);
+    }
+    .topbar h1 { font-size: 15px; font-weight: 600; letter-spacing: -0.02em; }
+    .topbar p { font-size: 12px; color: #94a3b8; }
+    .switcher { display: flex; gap: 6px; background: #141720; padding: 4px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.08); }
+    .switcher button {
+      border: 0; background: transparent; color: #94a3b8; font-size: 12.5px; font-weight: 600;
+      padding: 8px 14px; border-radius: 8px; cursor: pointer; transition: all 160ms cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .switcher button.active { background: #ffffff; color: #090a0d; }
+    .switcher button:hover:not(.active) { color: #f8fafc; background: rgba(255,255,255,0.06); }
+
+    .stage { max-width: 1240px; margin: 28px auto; padding: 0 20px 60px; }
+    .view { display: none; animation: fadeIn 220ms cubic-bezier(0.16, 1, 0.3, 1); }
+    .view.active { display: block; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+
+    .meta-strip {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+      margin-bottom: 16px; padding: 12px 16px; border-radius: 12px;
+      background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); font-size: 13px;
+    }
+    .swatches { display: flex; align-items: center; gap: 8px; }
+    .swatch { width: 20px; height: 20px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2); }
+
+    /* ================== ARAH A: OBSIDIAN STUDIO (Linear + Raycast + DaisyDisk) ================== */
+    .app-a {
+      display: grid; grid-template-columns: 224px 1fr; min-height: 640px;
+      background: #090a0d; color: #f4f5f8; border-radius: 18px; overflow: hidden;
+      border: 1px solid #23252a; box-shadow: 0 30px 80px rgba(0,0,0,0.65), inset 0 1px 0 rgba(255,255,255,0.09);
+    }
+    .app-a .rail {
+      background: #0e1015; border-right: 1px solid rgba(255,255,255,0.07);
+      padding: 18px 12px; display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .app-a .brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; font-weight: 600; font-size: 14px; }
+    .app-a .cmd-trigger {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 10px; margin-bottom: 14px; border-radius: 8px;
+      background: #141720; border: 1px solid rgba(255,255,255,0.08); color: #8a8f98; font-size: 12px;
+    }
+    .app-a .kbd {
+      padding: 2px 6px; border-radius: 5px; background: #1e222d; border: 1px solid rgba(255,255,255,0.12);
+      color: #d0d6e0; font-size: 10.5px;
+    }
+    .app-a .nav-item {
+      display: flex; align-items: center; justify-content: space-between; padding: 8px 10px;
+      border-radius: 8px; font-size: 13px; color: #9ca3b2; margin-bottom: 2px;
+    }
+    .app-a .nav-item.active {
+      background: #1a1e28; color: #f7f8f8; font-weight: 500;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.08);
+    }
+    .app-a .main { display: flex; flex-direction: column; }
+    .app-a .telemetry-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 12px 24px; border-bottom: 1px solid rgba(255,255,255,0.07); background: #0c0d11; font-size: 12px;
+    }
+    .app-a .t-group { display: flex; align-items: center; gap: 20px; }
+    .app-a .t-item span { color: #636a79; margin-right: 6px; }
+    .app-a .btn-white {
+      background: #ffffff; color: #090a0d; border: 0; border-radius: 8px; padding: 7px 14px;
+      font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .app-a .btn-ghost {
+      background: #161922; color: #d0d6e0; border: 1px solid rgba(255,255,255,0.1); border-radius: 8px;
+      padding: 7px 12px; font-size: 12.5px; font-weight: 500; cursor: pointer;
+    }
+    .app-a .workspace { padding: 24px; display: flex; flex-direction: column; gap: 20px; flex: 1; }
+    .app-a .ribbon-panel {
+      background: #12151c; border: 1px solid rgba(255,255,255,0.07); border-radius: 14px; padding: 20px;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.06);
+    }
+    .app-a .ribbon-bar {
+      display: flex; height: 14px; border-radius: 7px; overflow: hidden; gap: 2px; margin: 14px 0 12px; background: #1e222d;
+    }
+    .app-a .split { display: grid; grid-template-columns: 1.25fr 1fr; gap: 16px; flex: 1; }
+    .app-a .list-box, .app-a .detail-box {
+      background: #11131a; border: 1px solid rgba(255,255,255,0.07); border-radius: 12px; overflow: hidden;
+    }
+    .app-a .row {
+      display: flex; align-items: center; justify-content: space-between; padding: 11px 14px;
+      border-bottom: 1px solid rgba(255,255,255,0.05); font-size: 13px;
+    }
+    .app-a .row.selected { background: #191d27; }
+    .app-a .dock {
+      display: flex; align-items: center; justify-content: space-between; padding: 12px 18px;
+      background: #151821; border-top: 1px solid rgba(255,255,255,0.09); font-size: 13px;
+    }
+
+    /* ================== ARAH B: BRAUN / TEENAGE ENGINEERING TACTILE ================== */
+    .app-b {
+      display: grid; grid-template-columns: 224px 1fr; min-height: 640px;
+      background: #f4f5f2; color: #121517; border-radius: 14px; overflow: hidden;
+      border: 1px solid #c3c8bf; box-shadow: 0 24px 60px rgba(0,0,0,0.45);
+    }
+    .app-b .rail {
+      background: #e6e9e3; border-right: 1px solid #c5cac1; padding: 18px 14px;
+      display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .app-b .nav-b {
+      display: flex; align-items: center; justify-content: space-between; padding: 9px 11px;
+      border-radius: 6px; font-size: 12.5px; font-weight: 600; color: #47504d; margin-bottom: 4px;
+    }
+    .app-b .nav-b.active {
+      background: #141719; color: #f4f5f2;
+    }
+    .app-b .recessed-strip {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: #c5cac1;
+      border-bottom: 1px solid #c5cac1;
+    }
+    .app-b .meter-cell { background: #dfe3dc; padding: 12px 16px; }
+    .app-b .meter-lbl { font-size: 10px; text-transform: uppercase; letter-spacing: 0.09em; color: #5b6461; font-weight: 700; }
+    .app-b .meter-val { font-size: 20px; font-weight: 700; margin-top: 2px; color: #121517; }
+    .app-b .btn-orange {
+      background: #e85d04; color: #ffffff; border: 1px solid #c44b00; border-radius: 7px;
+      padding: 9px 16px; font-size: 12.5px; font-weight: 700; letter-spacing: 0.01em; cursor: pointer;
+      box-shadow: inset 0 1px 0 rgba(255,255,255,0.3), 0 2px 0 #a33e00;
+    }
+    .app-b .btn-mech {
+      background: #eef0ec; color: #121517; border: 1px solid #b9bfb5; border-radius: 7px;
+      padding: 8px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer;
+      box-shadow: inset 0 1px 0 #ffffff, 0 1px 0 #b9bfb5;
+    }
+    .app-b .scale-ticks {
+      display: flex; justify-content: space-between; font-size: 10px; color: #6c7572; margin-top: 6px;
+    }
+    .app-b .seg-track {
+      display: grid; grid-template-columns: repeat(32, 1fr); gap: 3px; padding: 6px;
+      background: #dfe3dc; border: 1px solid #c5cac1; border-radius: 6px; margin-top: 10px;
+    }
+    .app-b .seg { height: 18px; border-radius: 2px; }
+
+    /* ================== ARAH C: SPATIAL CARE STUDIO (CleanMyMac + macOS) ================== */
+    .app-c {
+      display: grid; grid-template-columns: 236px 1fr; min-height: 640px;
+      background: #eef2f8; color: #0f172a; border-radius: 20px; overflow: hidden;
+      border: 1px solid rgba(255,255,255,0.16); box-shadow: 0 30px 80px rgba(0,0,0,0.5);
+    }
+    .app-c .rail {
+      background: linear-gradient(180deg, #151b2b 0%, #101522 100%); color: #e2e8f0;
+      padding: 20px 14px; display: flex; flex-direction: column; justify-content: space-between;
+    }
+    .app-c .nav-c {
+      display: flex; align-items: center; justify-content: space-between; padding: 10px 12px;
+      border-radius: 12px; font-size: 13px; color: #94a3b8; margin-bottom: 4px;
+    }
+    .app-c .nav-c.active { background: rgba(255,255,255,0.12); color: #ffffff; font-weight: 600; }
+    .app-c .stage-c { padding: 26px 28px; display: flex; flex-direction: column; gap: 20px; }
+    .app-c .hero-card {
+      background: #ffffff; border-radius: 18px; padding: 24px; border: 1px solid #dde4ef;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.05);
+      display: grid; grid-template-columns: 180px 1fr; gap: 28px; align-items: center;
+    }
+    .app-c .btn-cobalt {
+      background: #2563eb; color: #ffffff; border: 0; border-radius: 12px; padding: 11px 20px;
+      font-size: 13.5px; font-weight: 600; cursor: pointer;
+      box-shadow: 0 6px 16px rgba(37, 99, 235, 0.28);
+    }
+    .app-c .collector {
+      background: rgba(255,255,255,0.88); backdrop-filter: blur(12px);
+      border: 1px solid #d5deec; border-radius: 16px; padding: 14px 18px;
+      display: flex; align-items: center; justify-content: space-between;
+      box-shadow: 0 12px 28px rgba(15, 23, 42, 0.08);
+    }
+
+    @media (max-width: 860px) {
+      .app-a, .app-b, .app-c { grid-template-columns: 1fr; }
+      .app-a .split, .app-c .hero-card { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Clean Ur Drive v2.0 — Papan Referensi 3 Arah Desain</h1>
+      <p>Bandingkan langsung karakter, struktur, dan signature move sebelum redesign diterapkan ke aplikasi asli.</p>
+    </div>
+    <div class="switcher" role="tablist">
+      <button class="active" onclick="showView('a', this)">A. Obsidian Precision Studio</button>
+      <button onclick="showView('b', this)">B. Braun Tactile Instrument</button>
+      <button onclick="showView('c', this)">C. Spatial Care Studio</button>
+    </div>
+  </header>
+
+  <main class="stage">
+    <!-- ==================== VIEW A ==================== -->
+    <section id="view-a" class="view active">
+      <div class="meta-strip">
+        <div><strong>Arah A — Obsidian Precision Studio</strong> · Terinspirasi <em>Linear + Raycast + DaisyDisk</em> · Signature: <strong>Interactive Storage Ribbon + Split Inspector + Ctrl+K</strong></div>
+        <div class="swatches">
+          <span class="swatch" style="background:#090a0d" title="#090a0d"></span>
+          <span class="swatch" style="background:#13161d" title="#13161d"></span>
+          <span class="swatch" style="background:#ffffff" title="#ffffff"></span>
+          <span class="swatch" style="background:#34d399" title="#34d399"></span>
+          <span class="swatch" style="background:#60a5fa" title="#60a5fa"></span>
+        </div>
+      </div>
+
+      <div class="app-a">
+        <aside class="rail">
+          <div>
+            <div class="brand">
+              <div style="width:26px;height:26px;border-radius:7px;background:#1e293b;border:1px solid rgba(255,255,255,0.14);display:grid;place-items:center;color:#34d399;font-size:13px;">✓</div>
+              <span>Clean Ur Drive</span>
+            </div>
+            <div class="cmd-trigger">
+              <span>Cari perintah...</span>
+              <span class="kbd mono">Ctrl K</span>
+            </div>
+            <div class="nav-item active"><span>Storage &amp; Cleaner</span><span class="mono" style="font-size:11px;color:#34d399;">14.2 GB</span></div>
+            <div class="nav-item"><span>Task Monitor</span><span class="mono" style="font-size:11px;">68%</span></div>
+            <div class="nav-item"><span>Startup &amp; Service</span><span class="mono" style="font-size:11px;color:#fbbf24;">2</span></div>
+            <div class="nav-item"><span>Riwayat</span></div>
+          </div>
+          <div style="padding:10px;border-radius:10px;background:#13161d;border:1px solid rgba(255,255,255,0.06);font-size:11px;color:#8a8f98;">
+            <div style="display:flex;align-items:center;gap:6px;color:#34d399;font-weight:600;margin-bottom:4px;">● 100% Offline • Lokal</div>
+            <div>Tier 3 Terkunci di Backend</div>
+          </div>
+        </aside>
+
+        <div class="main">
+          <div class="telemetry-bar">
+            <div class="t-group mono">
+              <div class="t-item"><span>CPU</span><strong>14%</strong></div>
+              <div class="t-item"><span>RAM</span><strong style="color:#60a5fa;">4.9 / 7.3 GB</strong></div>
+              <div class="t-item"><span>C: BEBAS</span><strong style="color:#34d399;">150.2 GB</strong></div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="btn-ghost">Legakan RAM</button>
+              <button class="btn-white">Pindai Ulang</button>
+            </div>
+          </div>
+
+          <div class="workspace">
+            <div class="ribbon-panel">
+              <div style="display:flex;justify-content:space-between;align-items:baseline;">
+                <div>
+                  <div style="font-size:15px;font-weight:600;letter-spacing:-0.02em;">Peta Penyimpanan Drive C: (OS)</div>
+                  <div style="font-size:12px;color:#8a8f98;margin-top:2px;">Klik segmen warna untuk memfilter target pembersihan secara instan</div>
+                </div>
+                <div class="mono" style="font-size:13px;"><strong>299.2 GB</strong> <span style="color:#636a79;">/ 449.4 GB</span></div>
+              </div>
+              <div class="ribbon-bar">
+                <div style="width:42%;background:#334155;" title="Sistem & Aplikasi (Aman)"></div>
+                <div style="width:11%;background:#34d399;" title="Tier 1 Cache Aman"></div>
+                <div style="width:7%;background:#a78bfa;" title="Developer Cache"></div>
+                <div style="width:5%;background:#fbbf24;" title="Tier 2 Installer Downloads"></div>
+                <div style="width:35%;background:transparent;"></div>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:16px;font-size:11.5px;color:#9ca3b2;">
+                <span><strong style="color:#34d399;">●</strong> Cache Aman (9.1 GB)</span>
+                <span><strong style="color:#a78bfa;">●</strong> Cache Dev (5.1 GB)</span>
+                <span><strong style="color:#fbbf24;">●</strong> Tinjau Dulu (5.1 GB)</span>
+                <span><strong style="color:#64748b;">●</strong> Sistem &amp; Pribadi (Dilindungi)</span>
+              </div>
+            </div>
+
+            <div class="split">
+              <div class="list-box">
+                <div style="padding:10px 14px;border-bottom:1px solid rgba(255,255,255,0.06);font-size:11.5px;color:#8a8f98;display:flex;justify-content:space-between;">
+                  <span>TARGET TERURUT BERDASARKAN UKURAN</span><span style="color:#34d399;">TIER 1 AMAN</span>
+                </div>
+                <div class="row selected">
+                  <div><input type="checkbox" checked style="accent-color:#34d399;margin-right:8px;" /><strong>Cache Browser Edge &amp; Chrome</strong></div>
+                  <span class="mono" style="color:#34d399;">6.18 GB</span>
+                </div>
+                <div class="row">
+                  <div><input type="checkbox" checked style="accent-color:#34d399;margin-right:8px;" /><span>Cache Shader GPU NVIDIA</span></div>
+                  <span class="mono">4.80 GB</span>
+                </div>
+                <div class="row">
+                  <div><input type="checkbox" checked style="accent-color:#34d399;margin-right:8px;" /><span>Cache Paket npm &amp; pip</span></div>
+                  <span class="mono">3.22 GB</span>
+                </div>
+                <div class="row">
+                  <div><input type="checkbox" style="margin-right:8px;" /><span>Installer .exe di Downloads <em style="color:#fbbf24;font-style:normal;font-size:11px;">(Recycle Bin)</em></span></div>
+                  <span class="mono" style="color:#fbbf24;">5.12 GB</span>
+                </div>
+              </div>
+
+              <div class="detail-box" style="padding:16px;display:flex;flex-direction:column;justify-content:space-between;">
+                <div style="display:flex;flex-direction:column;gap:10px;">
+                  <span style="display:inline-block;width:fit-content;padding:3px 8px;border-radius:99px;background:rgba(52,211,153,0.12);color:#34d399;font-size:11px;font-weight:600;">Tier 1 — 100% Aman</span>
+                  <div style="font-size:15px;font-weight:600;">Cache Browser Edge &amp; Chrome</div>
+                  <p style="font-size:12.5px;color:#9ca3b2;line-height:1.55;">Hanya membersihkan <code>Cache</code>, <code>Code Cache</code>, dan <code>Service Worker CacheStorage</code>. Password, cookies, login, dan bookmark Anda terkunci aman.</p>
+                  <div class="mono" style="font-size:11px;padding:10px;border-radius:8px;background:#0a0c10;border:1px solid rgba(255,255,255,0.06);color:#8a8f98;">
+                    %LOCALAPPDATA%\Microsoft\Edge\...\Cache<br/>32,481 file • 0 data sensitif
+                  </div>
+                </div>
+                <div style="font-size:11.5px;color:#fb7185;padding-top:12px;border-top:1px solid rgba(255,255,255,0.06);">
+                  🔒 Zona Dilindungi aktif: Documents, Downloads\*, CapCut Projects, VS Code User
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="dock">
+            <div>Terpilih: <strong class="mono" style="color:#34d399;">14.20 GB</strong> <span style="color:#8a8f98;font-size:12px;">(3 kategori aman)</span></div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <span style="font-size:12px;color:#9ca3b2;">Dry-Run: OFF</span>
+              <button class="btn-white">Tinjau &amp; Bersihkan 14.2 GB →</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW B ==================== -->
+    <section id="view-b" class="view">
+      <div class="meta-strip">
+        <div><strong>Arah B — Tactile Industrial Instrument</strong> · Terinspirasi <em>Dieter Rams (Braun) + Teenage Engineering</em> · Signature: <strong>Segmented Calibrated Meter + Single Signal Orange Action</strong></div>
+        <div class="swatches">
+          <span class="swatch" style="background:#e6e9e3" title="#e6e9e3"></span>
+          <span class="swatch" style="background:#f4f5f2" title="#f4f5f2"></span>
+          <span class="swatch" style="background:#121517" title="#121517"></span>
+          <span class="swatch" style="background:#e85d04" title="#e85d04"></span>
+          <span class="swatch" style="background:#15803d" title="#15803d"></span>
+        </div>
+      </div>
+
+      <div class="app-b">
+        <aside class="rail">
+          <div>
+            <div style="padding:2px 4px 16px;border-bottom:1px solid #c5cac1;margin-bottom:14px;">
+              <div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#5a6360;">CUD / MODEL 1.0</div>
+              <div style="font-size:16px;font-weight:800;letter-spacing:-0.02em;margin-top:2px;">CLEAN UR DRIVE</div>
+            </div>
+            <div class="nav-b active"><span>01 / PEMBERSIH DISK</span><span class="mono">14.2G</span></div>
+            <div class="nav-b"><span>02 / TASK MONITOR</span><span class="mono">68%</span></div>
+            <div class="nav-b"><span>03 / STARTUP &amp; SVC</span><span class="mono">02</span></div>
+            <div class="nav-b"><span>04 / LOG RIWAYAT</span></div>
+          </div>
+          <div style="padding:10px;border-radius:6px;background:#dfe3dc;border:1px solid #c3c8bf;font-size:11px;">
+            <div style="display:flex;align-items:center;gap:6px;font-weight:700;"><span style="width:8px;height:8px;border-radius:50%;background:#15803d;display:inline-block;"></span> LOCAL 127.0.0.1</div>
+            <div style="color:#555f5c;margin-top:3px;">TIER-3 LOCK: ENGAGED</div>
+          </div>
+        </aside>
+
+        <div style="display:flex;flex-direction:column;">
+          <div class="recessed-strip">
+            <div class="meter-cell"><div class="meter-lbl">CPU LOAD</div><div class="meter-val mono">14.0%</div></div>
+            <div class="meter-cell"><div class="meter-lbl">RAM TERPAKAI</div><div class="meter-val mono">4.92 GB</div></div>
+            <div class="meter-cell"><div class="meter-lbl">C: TERSEDIA</div><div class="meter-val mono" style="color:#15803d;">150.2 GB</div></div>
+            <div class="meter-cell" style="display:flex;align-items:center;justify-content:flex-end;gap:8px;">
+              <button class="btn-mech">TRIM RAM</button>
+              <button class="btn-orange">PINDAI</button>
+            </div>
+          </div>
+
+          <div style="padding:22px 24px;display:flex;flex-direction:column;gap:18px;flex:1;">
+            <div style="background:#ffffff;border:1px solid #c7ccc3;border-radius:8px;padding:18px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span style="font-size:11px;font-weight:700;letter-spacing:0.1em;text-transform:uppercase;color:#5b6461;">ALOKASI DRIVE C: — 449.4 GB TOTAL</span>
+                <span class="mono" style="font-size:12px;font-weight:700;">66.6% TERISI</span>
+              </div>
+              <div class="seg-track">
+                <div class="seg" style="background:#1c2123"></div><div class="seg" style="background:#1c2123"></div><div class="seg" style="background:#1c2123"></div><div class="seg" style="background:#1c2123"></div>
+                <div class="seg" style="background:#1c2123"></div><div class="seg" style="background:#1c2123"></div><div class="seg" style="background:#1c2123"></div><div class="seg" style="background:#1c2123"></div>
+                <div class="seg" style="background:#1c2123"></div><div class="seg" style="background:#1c2123"></div><div class="seg" style="background:#1c2123"></div><div class="seg" style="background:#1c2123"></div>
+                <div class="seg" style="background:#1c2123"></div><div class="seg" style="background:#1c2123"></div><div class="seg" style="background:#15803d"></div><div class="seg" style="background:#15803d"></div>
+                <div class="seg" style="background:#15803d"></div><div class="seg" style="background:#15803d"></div><div class="seg" style="background:#e85d04"></div><div class="seg" style="background:#e85d04"></div>
+                <div class="seg" style="background:#cbd0c7"></div><div class="seg" style="background:#cbd0c7"></div><div class="seg" style="background:#cbd0c7"></div><div class="seg" style="background:#cbd0c7"></div>
+                <div class="seg" style="background:#cbd0c7"></div><div class="seg" style="background:#cbd0c7"></div><div class="seg" style="background:#cbd0c7"></div><div class="seg" style="background:#cbd0c7"></div>
+                <div class="seg" style="background:#cbd0c7"></div><div class="seg" style="background:#cbd0c7"></div><div class="seg" style="background:#cbd0c7"></div><div class="seg" style="background:#cbd0c7"></div>
+              </div>
+              <div class="scale-ticks mono"><span>0%</span><span>25%</span><span>50%</span><span>75%</span><span>100%</span></div>
+            </div>
+
+            <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:16px;flex:1;">
+              <div style="background:#ffffff;border:1px solid #c7ccc3;border-radius:8px;overflow:hidden;">
+                <div style="padding:10px 14px;background:#e8ebe5;border-bottom:1px solid #c7ccc3;font-size:11px;font-weight:700;letter-spacing:0.08em;">DAFTAR TARGET PEMBERSIHAN</div>
+                <div style="padding:12px 14px;border-bottom:1px solid #e1e5de;display:flex;justify-content:space-between;background:#f7f8f5;font-size:13px;">
+                  <span><input type="checkbox" checked style="accent-color:#e85d04;margin-right:8px;" /><strong>Cache Browser (Edge / Chrome)</strong></span>
+                  <span class="mono" style="font-weight:700;color:#15803d;">6.18 GB</span>
+                </div>
+                <div style="padding:12px 14px;border-bottom:1px solid #e1e5de;display:flex;justify-content:space-between;font-size:13px;">
+                  <span><input type="checkbox" checked style="accent-color:#e85d04;margin-right:8px;" />Cache Shader NVIDIA &amp; AMD</span>
+                  <span class="mono" style="font-weight:700;">4.80 GB</span>
+                </div>
+                <div style="padding:12px 14px;display:flex;justify-content:space-between;font-size:13px;">
+                  <span><input type="checkbox" style="margin-right:8px;" />Installer .exe di Downloads (Recycle Bin)</span>
+                  <span class="mono" style="color:#b45309;font-weight:700;">5.12 GB</span>
+                </div>
+              </div>
+
+              <div style="background:#ffffff;border:1px solid #c7ccc3;border-radius:8px;padding:16px;display:flex;flex-direction:column;justify-content:space-between;">
+                <div>
+                  <div style="font-size:10.5px;font-weight:700;letter-spacing:0.08em;color:#15803d;">INSPEKTOR • TIER 1 AMAN</div>
+                  <div style="font-size:16px;font-weight:800;margin:6px 0;">Cache Browser (Edge / Chrome)</div>
+                  <p style="font-size:12.5px;color:#4a5250;line-height:1.55;">Membersihkan file sementara halaman web. Login, password, bookmark, dan ekstensi browser tidak tersentuh.</p>
+                </div>
+                <div style="display:flex;justify-content:space-between;align-items:center;padding-top:14px;border-top:1px solid #dfe3dc;">
+                  <span class="mono" style="font-size:13px;font-weight:700;">SIAP BEBAS: 10.98 GB</span>
+                  <button class="btn-orange">BERSIHKAN SEKARANG</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW C ==================== -->
+    <section id="view-c" class="view">
+      <div class="meta-strip">
+        <div><strong>Arah C — Spatial Care Studio</strong> · Terinspirasi <em>CleanMyMac + macOS Sequoia + Refero</em> · Signature: <strong>Committed Deep-Navy Rail + Unified Smart-Care Stage + Glass Collector Bar</strong></div>
+        <div class="swatches">
+          <span class="swatch" style="background:#131824" title="#131824"></span>
+          <span class="swatch" style="background:#eef2f8" title="#eef2f8"></span>
+          <span class="swatch" style="background:#ffffff" title="#ffffff"></span>
+          <span class="swatch" style="background:#2563eb" title="#2563eb"></span>
+          <span class="swatch" style="background:#059669" title="#059669"></span>
+        </div>
+      </div>
+
+      <div class="app-c">
+        <aside class="rail">
+          <div>
+            <div style="display:flex;align-items:center;gap:10px;padding:4px 8px 20px;">
+              <div style="width:32px;height:32px;border-radius:10px;background:#2563eb;display:grid;place-items:center;font-weight:700;">✓</div>
+              <div>
+                <div style="font-weight:700;font-size:14px;">Clean Ur Drive</div>
+                <div style="font-size:11px;color:#94a3b8;">Smart Care Lokal</div>
+              </div>
+            </div>
+            <div class="nav-c active"><span>Smart Care</span><span class="mono" style="font-size:11px;background:rgba(16,185,129,0.2);color:#6ee7b7;padding:2px 7px;border-radius:99px;">Sehat</span></div>
+            <div class="nav-c"><span>Pembersih Disk</span><span class="mono" style="font-size:11px;">14.2 GB</span></div>
+            <div class="nav-c"><span>Task Manager Live</span></div>
+            <div class="nav-c"><span>Startup &amp; Service</span></div>
+            <div class="nav-c"><span>Riwayat</span></div>
+          </div>
+          <div style="padding:12px;border-radius:12px;background:rgba(255,255,255,0.06);font-size:11.5px;color:#cbd5e1;">
+            <div style="color:#6ee7b7;font-weight:600;margin-bottom:2px;">Mode Simulasi: Siap</div>
+            <div style="color:#94a3b8;font-size:11px;">100% Offline • Tanpa Iklan</div>
+          </div>
+        </aside>
+
+        <div class="stage-c">
+          <div class="hero-card">
+            <svg viewBox="0 0 160 160" width="160" height="160">
+              <circle cx="80" cy="80" r="62" fill="none" stroke="#e2e8f0" stroke-width="14" />
+              <circle cx="80" cy="80" r="62" fill="none" stroke="#2563eb" stroke-width="14" stroke-dasharray="230 390" stroke-linecap="round" transform="rotate(-90 80 80)" />
+              <circle cx="80" cy="80" r="62" fill="none" stroke="#10b981" stroke-width="14" stroke-dasharray="55 390" stroke-dashoffset="-240" stroke-linecap="round" transform="rotate(-90 80 80)" />
+              <text x="80" y="76" text-anchor="middle" font-size="24" font-weight="800" fill="#0f172a" class="mono">150 GB</text>
+              <text x="80" y="96" text-anchor="middle" font-size="11" fill="#64748b">Bebas di C:</text>
+            </svg>
+            <div style="display:flex;flex-direction:column;gap:12px;">
+              <div>
+                <h2 style="font-size:21px;font-weight:700;letter-spacing:-0.02em;">Laptop Anda Siap Dioptimalkan</h2>
+                <p style="font-size:13.5px;color:#475569;margin-top:4px;line-height:1.5;">Kami menemukan <strong>14,2 GB cache aman</strong> yang bisa dibersihkan tanpa menyentuh skripsi, foto, atau password browser Anda.</p>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:10px;">
+                <button class="btn-cobalt">Pindai Sampah Aman</button>
+                <button style="background:#f1f5f9;color:#0f172a;border:1px solid #d5deec;border-radius:12px;padding:11px 16px;font-size:13px;font-weight:600;cursor:pointer;">Legakan RAM (68%)</button>
+              </div>
+            </div>
+          </div>
+
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+            <div style="background:#ffffff;border:1px solid #dde4ef;border-radius:16px;padding:18px;">
+              <div style="font-size:12px;font-weight:700;color:#059669;margin-bottom:6px;">TIER 1 • AMAN DIBERSIHKAN</div>
+              <div style="font-size:22px;font-weight:800;" class="mono">14.20 GB</div>
+              <div style="font-size:12.5px;color:#64748b;margin-top:4px;">Cache Edge/Chrome, NVIDIA DXCache, npm, pip, CapCut Cache</div>
+            </div>
+            <div style="background:#ffffff;border:1px solid #dde4ef;border-radius:16px;padding:18px;">
+              <div style="font-size:12px;font-weight:700;color:#e11d48;margin-bottom:6px;">TIER 3 • DIKUNCI PERMANEN</div>
+              <div style="font-size:16px;font-weight:700;margin-top:4px;">6 Zona Pribadi Terlindungi</div>
+              <div style="font-size:12.5px;color:#64748b;margin-top:4px;">Documents, Downloads\*, CapCut Projects, Login Browser, System32</div>
+            </div>
+          </div>
+
+          <div class="collector">
+            <div style="font-size:13px;"><strong>3 kategori aman dipilih</strong> · Estimasi bebas <span class="mono" style="color:#059669;font-weight:700;">14.20 GB</span></div>
+            <button class="btn-cobalt" style="padding:9px 16px;font-size:12.5px;">Tinjau &amp; Bersihkan →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    function showView(id, btn) {
+      document.querySelectorAll('.view').forEach(el => el.classList.remove('active'));
+      document.querySelectorAll('.switcher button').forEach(el => el.classList.remove('active'));
+      document.getElementById('view-' + id).classList.add('active');
+      btn.classList.add('active');
+    }
+  </script>
+</body>
+</html>
